@@ -10,6 +10,7 @@
 //!  2. Tìm hộp `mdat` của file hỏng (theo header, hoặc quét chữ ký `mdat`, hoặc
 //!     quét cấu trúc mẫu nếu cả header mdat cũng mất).
 //!  3. Duyệt dữ liệu mdat: video H.264 nhận biết bằng NAL có tiền tố độ dài,
+//!     video MPEG-4 Part 2 (mp4v) bằng start code VOP (00 00 01 B6) + chữ ký khung audio CBR (vd. AMR),
 //!     audio AAC: khung cố định (CBR) lấy từ file tham chiếu, hoặc VBR: tách biên khung
 //!     bằng DP (mặt nạ bit đầu khung học từ tham chiếu + kiểm tra END của AAC).
 //!  4. Dựng lại stts/stss/stsc/stsz/stco(co64) + cập nhật thời lượng, ghép moov mới.
@@ -199,6 +200,7 @@ struct RefTrack {
     codec: [u8; 4],
     vb: Option<Vb>,
     fx: Option<Fx>,
+    sig: Vec<(u16, u8)>,
 }
 
 struct RefInfo {
@@ -210,37 +212,44 @@ struct RefInfo {
     fx: Vec<Fx>,
 }
 
-/// Mặt nạ bit hằng số (m) và giá trị (v) của 2 byte đầu qua các mẫu; offset suy ra từ stsc/stco.
-fn learn_heads(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32], only: Option<u32>) -> Option<([u8; 2], [u8; 2])> {
+/// Offset từng mẫu, suy ra từ stsc/stco(co64) và danh sách kích thước.
+fn sample_offs(stbl: &[BoxRef<'_>], sizes: &[u32]) -> Option<Vec<u64>> {
     let stsc = find(stbl, b"stsc")?;
     let (c64, co) = match find(stbl, b"co64") {
         Some(c) => (true, c),
         None => (false, find(stbl, b"stco")?),
     };
     let (nc, ns) = (u32_at(co, 4)? as usize, u32_at(stsc, 4)? as usize);
-    let (mut i, mut j) = (0usize, 0usize);
-    let (mut m, mut v, mut first) = ([0xFFu8; 2], [0u8; 2], true);
-    'o: for c in 0..nc {
+    let (mut out, mut j) = (Vec::with_capacity(sizes.len()), 0usize);
+    for c in 0..nc {
         while j + 1 < ns && (u32_at(stsc, 8 + 12 * (j + 1))? as usize) <= c + 1 {
             j += 1;
         }
         let mut off = if c64 { u64_at(co, 8 + 8 * c)? } else { u32_at(co, 8 + 4 * c)? as u64 };
         for _ in 0..u32_at(stsc, 12 + 12 * j)? {
-            if i >= sizes.len() {
-                break 'o;
+            if out.len() >= sizes.len() {
+                return Some(out);
             }
-            let mut h = [0u8; 2];
-            if only.map_or(true, |o| sizes[i] == o) && src.read_at(off, &mut h) {
-                if first {
-                    v = h;
-                    first = false;
-                }
-                for t in 0..2 {
-                    m[t] &= !(h[t] ^ v[t]);
-                }
+            out.push(off);
+            off += sizes[out.len() - 1] as u64;
+        }
+    }
+    Some(out)
+}
+
+/// Mặt nạ bit hằng số (m) và giá trị (v) của 2 byte đầu qua các mẫu.
+fn learn_heads(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32], only: Option<u32>) -> Option<([u8; 2], [u8; 2])> {
+    let (mut m, mut v, mut first) = ([0xFFu8; 2], [0u8; 2], true);
+    for (&off, &sz) in sample_offs(stbl, sizes)?.iter().zip(sizes) {
+        let mut h = [0u8; 2];
+        if only.map_or(true, |o| sz == o) && src.read_at(off, &mut h) {
+            if first {
+                v = h;
+                first = false;
             }
-            off += sizes[i] as u64;
-            i += 1;
+            for t in 0..2 {
+                m[t] &= !(h[t] ^ v[t]);
+            }
         }
     }
     if first || m[0].count_ones() + m[1].count_ones() < 10 {
@@ -248,6 +257,23 @@ fn learn_heads(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32], only: Option<u32>)
     } else {
         Some((m, v))
     }
+}
+
+/// Audio CBR: các vị trí byte (trong mẫu) có giá trị không đổi ở mọi mẫu tham chiếu (vd. AMR: 0x3C mỗi 32 byte).
+fn learn_sig(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32]) -> Option<Vec<(u16, u8)>> {
+    let n = *sizes.first()? as usize;
+    if n == 0 || n > 4096 {
+        return None;
+    }
+    let mut it = sample_offs(stbl, sizes)?.into_iter().take(512).filter_map(|o| src.vec_at(o, n));
+    let first = it.next()?;
+    let mut keep = vec![true; n];
+    for b in it {
+        for j in 0..n {
+            keep[j] &= b[j] == first[j];
+        }
+    }
+    Some((0..n).filter(|&j| keep[j]).take(32).map(|j| (j as u16, first[j])).collect())
 }
 
 fn learn_vbr(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32], codec: &[u8; 4]) -> Option<Vb> {
@@ -339,6 +365,10 @@ fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
     } else {
         (0..k).map(|i| u32_at(stsz, 12 + 4 * i)).collect()
     };
+    let sig = match (&sizes, &kind == b"soun" && const_size != 0) {
+        (Some(sz), true) => learn_sig(src, &stbl, sz).unwrap_or_default(),
+        _ => Vec::new(),
+    };
     let (mut vb, mut fx) = (None, None);
     if let (Some(sz), true) = (&sizes, k > 1) {
         if &kind == b"soun" && const_size == 0 {
@@ -362,7 +392,7 @@ fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
             }
         }
     }
-    Some(RefTrack { kind, media_ts, count, dur, stsd, const_size, len_size, top3, co64, codec, vb, fx })
+    Some(RefTrack { kind, media_ts, count, dur, stsd, const_size, len_size, top3, co64, codec, vb, fx, sig })
 }
 
 fn analyze_ref(src: &Src) -> Res<RefInfo> {
@@ -396,9 +426,9 @@ fn analyze_ref(src: &Src) -> Res<RefInfo> {
         }
     }
     let mut vide = vide.ok_or("File tham chiếu không có track video")?;
-    if &vide.codec != b"avc1" && &vide.codec != b"avc3" {
+    if !matches!(&vide.codec, b"avc1" | b"avc3" | b"mp4v") {
         return Err(format!(
-            "Chỉ hỗ trợ video H.264 (avc1/avc3), file tham chiếu dùng '{}'",
+            "Chỉ hỗ trợ video H.264 (avc1/avc3) và MPEG-4 Part 2 (mp4v), file tham chiếu dùng '{}'",
             String::from_utf8_lossy(&vide.codec)
         ));
     }
@@ -411,6 +441,8 @@ fn analyze_ref(src: &Src) -> Res<RefInfo> {
             soun = None;
         } else if a.const_size == 0 && a.vb.is_none() {
             return Err("Audio VBR của file tham chiếu: không học được cấu trúc đầu khung".into());
+        } else if &vide.codec == b"mp4v" && (a.const_size == 0 || a.sig.len() < 3) {
+            return Err("mp4v: chỉ hỗ trợ audio CBR có đầu khung nhận biết được (vd. AMR), hoặc không có audio".into());
         }
     }
     Ok(RefInfo { ftyp, moov, movie_ts, vide, soun, fx })
@@ -424,6 +456,8 @@ struct Cfg {
     top3: [bool; 8],
     vb: Option<Vb>,
     fx: Vec<Fx>,
+    mp4v: bool,
+    sig: Vec<(u16, u8)>,
 }
 
 #[derive(Clone, Copy)]
@@ -434,6 +468,9 @@ enum Nal {
 }
 
 fn nal_at(src: &Src, p: u64, end: u64, cfg: &Cfg) -> Nal {
+    if cfg.mp4v {
+        return Nal::Bad;
+    }
     let l = cfg.len_size;
     if p + l as u64 + 1 > end {
         return Nal::Bad;
@@ -475,7 +512,7 @@ fn plaus0(src: &Src, cfg: &Cfg, q: u64, end: u64) -> bool {
     if q + cfg.len_size as u64 + 2 > end {
         return true;
     }
-    if !matches!(nal_at(src, q, end, cfg), Nal::Bad) {
+    if !matches!(nal_at(src, q, end, cfg), Nal::Bad) || (cfg.mp4v && vhead(src, q, end).is_some()) {
         return true;
     }
     if let Some(v) = &cfg.vb {
@@ -488,6 +525,69 @@ fn plaus0(src: &Src, cfg: &Cfg, q: u64, end: u64) -> bool {
         Some(b) => cfg.top3[(b >> 5) as usize],
         None => false,
     }
+}
+
+// ── video MPEG-4 Part 2 ──
+
+/// Start code đầu khung mp4v tại p (B0 = VOS, B3 = GOP, B6 = VOP): trả về byte mã.
+fn vhead(src: &Src, p: u64, end: u64) -> Option<u8> {
+    let mut h = [0u8; 4];
+    (p + 4 <= end && src.read_at(p, &mut h) && h[..3] == [0, 0, 1] && matches!(h[3], 0xB0 | 0xB3 | 0xB6)).then(|| h[3])
+}
+
+fn sg(sig: &[(u16, u8)], b: &[u8]) -> bool {
+    sig.iter().all(|&(j, v)| b.get(j as usize) == Some(&v))
+}
+
+/// Khung mp4v bắt đầu tại p: (độ dài, keyframe). Khung kết thúc ở start code VOP kế tiếp, trừ đoạn audio CBR
+/// (khớp chữ ký, căn theo biên mẫu) đứng ngay trước nó. Hết dữ liệu mà không có start code kế: chỉ chấp nhận khi
+/// tìm thấy đoạn audio ở cuối, nếu không khung bị cắt dở -> None.
+fn vop(src: &Src, cfg: &Cfg, p: u64, end: u64) -> Option<(u64, bool)> {
+    vhead(src, p, end)?;
+    let ik = |q: u64| src.byte(q + 4).map_or(false, |b| b >> 6 == 0); // vop_coding_type == I
+    let (mut seen, mut key) = (src.byte(p + 3) == Some(0xB6), false);
+    if seen {
+        key = ik(p);
+    }
+    let (mut o, mut q) = (p + 4, end);
+    let mut buf = vec![0u8; 1 << 16];
+    'w: while o + 4 <= end {
+        let n = (end - o).min(buf.len() as u64) as usize;
+        if !src.read_at(o, &mut buf[..n]) {
+            return None;
+        }
+        for i in 0..n.saturating_sub(3) {
+            if buf[i + 2] == 1 && buf[i] == 0 && buf[i + 1] == 0 && matches!(buf[i + 3], 0xB0 | 0xB3 | 0xB6) {
+                if !seen && buf[i + 3] == 0xB6 {
+                    (seen, key) = (true, ik(o + i as u64));
+                } else if seen {
+                    q = o + i as u64;
+                    break 'w;
+                }
+            }
+        }
+        if n < buf.len() {
+            break;
+        }
+        o += n as u64 - 3;
+    }
+    if !seen || q - p > 1 << 26 {
+        return None;
+    }
+    let d = src.vec_at(p, (q - p) as usize)?;
+    let (cs, l) = (cfg.asz as usize, d.len());
+    let e = if cs == 0 || cfg.sig.is_empty() {
+        if q == end { return None } else { l }
+    } else if q == end {
+        (8..=l.checked_sub(cs)?).find(|&s| d[s..].chunks_exact(cs).all(|c| sg(&cfg.sig, c)))?
+    } else {
+        let mut e = l;
+        while e >= 8 + cs && sg(&cfg.sig, &d[e - cs..e]) {
+            e -= cs;
+        }
+        e
+    };
+    Some((e as u64, key))
 }
 
 /// Tại q có thể là NAL / khung audio, hoặc mẫu track phụ rồi tới NAL / khung audio.
@@ -681,6 +781,17 @@ fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Scan {
         if max_items > 0 && items >= max_items {
             break;
         }
+        if cfg.mp4v && vhead(src, p, end).is_some() {
+            let Some((len, key)) = vop(src, cfg, p, end) else { break };
+            if mode != 1 {
+                chunks.push(Chunk { video: true, off: p, count: 0 });
+                mode = 1;
+            }
+            cur = Some(Au { off: p, size: len, sync: key, vcl: true });
+            flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
+            p += len;
+            continue;
+        }
         let n = nal_at(src, p, end, cfg);
         if let Nal::Ok { len, typ, fm0 } = n {
             let vcl = typ == 1 || typ == 5;
@@ -873,8 +984,10 @@ fn locate(src: &Src, cfg: &Cfg) -> Option<Loc> {
         let mut i = 0usize;
         while i < BS as usize && i + l + 1 < buf.len() {
             let mut cand = false;
-            // ứng viên video: byte đầu độ dài = 0 và header NAL hợp lý
-            if buf[i] == 0 {
+            // ứng viên video: byte đầu độ dài = 0 và header NAL hợp lý (mp4v: start code VOP)
+            if cfg.mp4v {
+                cand = buf[i..].starts_with(&[0, 0, 1, 0xB6]);
+            } else if buf[i] == 0 {
                 let h = buf[i + l];
                 let t = h & 31;
                 if h & 0x80 == 0 && matches!(t, 1 | 5 | 6 | 7 | 8 | 9) {
@@ -1248,10 +1361,12 @@ fn run(good: &str, bad: &str, out_arg: Option<&str>) -> Res<()> {
         top3: ri.soun.as_ref().map_or([false; 8], |a| a.top3),
         vb: ri.soun.as_ref().and_then(|a| a.vb),
         fx: ri.fx.clone(),
+        mp4v: &ri.vide.codec == b"mp4v",
+        sig: ri.soun.as_ref().map_or(Vec::new(), |a| a.sig.clone()),
     };
     println!(
-        "      video H.264 (độ dài NAL {} byte), audio: {}",
-        cfg.len_size,
+        "      video {}, audio: {}",
+        if cfg.mp4v { "MPEG-4 Part 2 (mp4v)".to_string() } else { format!("H.264 (độ dài NAL {} byte)", cfg.len_size) },
         match (&cfg.vb, cfg.asz) {
             (Some(v), _) => format!("VBR, khung {}–{} byte (phổ biến {})", v.lo, v.hi, v.mode),
             (None, a) if a > 0 => format!("khung cố định {} byte", a),
