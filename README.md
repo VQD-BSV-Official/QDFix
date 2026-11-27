@@ -19,3 +19,26 @@
 </p>
 
 [![Rust](https://img.shields.io/badge/Rust-1.100-orange?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+
+
+
+## Project Structure
+
+```text
+miss-moov/
+├── Cargo.toml
+└── src/
+    ├── main.rs        # Entry point, arguments, runs 5 steps
+    ├── log.rs         # Logging and error handling (English)
+    ├── util.rs        # Byte helpers, Src (file reading)
+    ├── mp4/
+    │   ├── boxes.rs       # MP4 box parser
+    │   └── reference.rs   # Reference file analysis
+    ├── scan/
+    │   ├── locate.rs      # Locate mdat
+    │   ├── video.rs       # H.264, mp4v
+    │   └── audio.rs       # CBR/VBR, auxiliary tracks
+    └── build/
+        ├── moov.rs        # Build stbl/moov
+        └── output.rs      # Layout selection and file writing
+```
