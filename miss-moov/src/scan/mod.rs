@@ -1,0 +1,186 @@
+//! Quét dữ liệu mdat của file hỏng và gom thành mẫu/chunk.
+
+pub mod audio;
+pub mod locate;
+pub mod video;
+
+use crate::mp4::reference::{Fx, RefInfo, Vb};
+use crate::util::Src;
+use audio::{audio_ok, skip_fx, vbr_run};
+use video::{nal_at, vhead, vop, Nal};
+
+pub struct Cfg {
+    pub len_size: usize,
+    pub asz: u64,
+    pub top3: [bool; 8],
+    pub vb: Option<Vb>,
+    pub fx: Vec<Fx>,
+    pub mp4v: bool,
+    pub sig: Vec<(u16, u8)>,
+}
+
+impl Cfg {
+    /// Cấu hình quét học được từ file tham chiếu.
+    pub fn from_ref(ri: &RefInfo) -> Cfg {
+        Cfg {
+            len_size: ri.vide.len_size,
+            asz: ri.soun.as_ref().map_or(0, |a| a.const_size as u64),
+            top3: ri.soun.as_ref().map_or([false; 8], |a| a.top3),
+            vb: ri.soun.as_ref().and_then(|a| a.vb),
+            fx: ri.fx.clone(),
+            mp4v: &ri.vide.codec == b"mp4v",
+            sig: ri.soun.as_ref().map_or(Vec::new(), |a| a.sig.clone()),
+        }
+    }
+}
+
+pub struct Au {
+    pub off: u64,
+    pub size: u64,
+    pub sync: bool,
+    pub vcl: bool,
+}
+
+pub struct Chunk {
+    pub video: bool,
+    pub off: u64,
+    pub count: u32,
+}
+
+pub struct Scan {
+    pub vs: Vec<(u64, u32, bool)>, // (offset, size, keyframe)
+    pub chunks: Vec<Chunk>,
+    pub items: usize,
+    pub last_good: u64,
+    pub audio_n: u64,
+    pub asz: Vec<u32>, // kích thước từng khung audio VBR
+}
+
+pub fn flush(
+    cur: &mut Option<Au>,
+    vs: &mut Vec<(u64, u32, bool)>,
+    chunks: &mut Vec<Chunk>,
+    items: &mut usize,
+    last_good: &mut u64,
+) {
+    if let Some(a) = cur.take() {
+        vs.push((a.off, a.size as u32, a.sync));
+        if let Some(c) = chunks.last_mut() {
+            c.count += 1;
+        }
+        *items += 1;
+        *last_good = a.off + a.size;
+    }
+}
+
+/// Duyệt mdat từ `start` đến `end`. `max_items` = 0: không giới hạn.
+pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Scan {
+    let mut p = start;
+    let mut vs: Vec<(u64, u32, bool)> = Vec::new();
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let mut mode = 0u8; // 0 chưa có, 1 đang ở chunk video, 2 đang ở chunk audio
+    let mut cur: Option<Au> = None;
+    let mut items = 0usize;
+    let mut last_good = start;
+    let mut audio_n = 0u64;
+    let mut asz: Vec<u32> = Vec::new();
+
+    loop {
+        if p >= end {
+            flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
+            break;
+        }
+        if max_items > 0 && items >= max_items {
+            break;
+        }
+        if cfg.mp4v && vhead(src, p, end).is_some() {
+            let Some((len, key)) = vop(src, cfg, p, end) else { break };
+            if mode != 1 {
+                chunks.push(Chunk { video: true, off: p, count: 0 });
+                mode = 1;
+            }
+            cur = Some(Au { off: p, size: len, sync: key, vcl: true });
+            flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
+            p += len;
+            continue;
+        }
+        let n = nal_at(src, p, end, cfg);
+        if let Nal::Ok { len, typ, fm0 } = n {
+            let vcl = typ == 1 || typ == 5;
+            let new_au = match &cur {
+                None => true,
+                Some(a) => a.vcl && (matches!(typ, 6 | 7 | 8 | 9) || (vcl && fm0)),
+            };
+            if new_au {
+                flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
+                if mode != 1 {
+                    chunks.push(Chunk { video: true, off: p, count: 0 });
+                    mode = 1;
+                }
+                cur = Some(Au { off: p, size: 0, sync: false, vcl: false });
+            }
+            let total = cfg.len_size as u64 + len;
+            if let Some(a) = cur.as_mut() {
+                a.size += total;
+                if vcl {
+                    a.vcl = true;
+                }
+                if typ == 5 {
+                    a.sync = true;
+                }
+            }
+            p += total;
+        } else if let Some(q) = skip_fx(src, cfg, p, end).filter(|_| !matches!(n, Nal::Ok { .. })) {
+            // mẫu track phụ (text...) xen giữa: bỏ qua, chunk kế tiếp bắt đầu mới
+            flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
+            p = q;
+            mode = 0;
+        } else if audio_ok(src, cfg, p, end) {
+            flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
+            if mode != 2 {
+                chunks.push(Chunk { video: false, off: p, count: 0 });
+                mode = 2;
+            }
+            if let Some(c) = chunks.last_mut() {
+                c.count += 1;
+            }
+            p += cfg.asz;
+            items += 1;
+            last_good = p;
+            audio_n += 1;
+        } else if let Some(sz) = cfg.vb.as_ref().and_then(|v| vbr_run(src, cfg, v, p, end)) {
+            flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
+            if mode != 2 {
+                chunks.push(Chunk { video: false, off: p, count: 0 });
+                mode = 2;
+            }
+            let k = sz.len();
+            if let Some(c) = chunks.last_mut() {
+                c.count += k as u32;
+            }
+            p += sz.iter().map(|&x| x as u64).sum::<u64>();
+            items += k;
+            last_good = p;
+            audio_n += k as u64;
+            asz.extend(sz);
+        } else {
+            // Gặp NAL cuối bị cắt giữa chừng: nếu nó thuộc cùng khung đang dựng thì bỏ khung đó.
+            if let Nal::Trunc { typ, fm0 } = n {
+                if let Some(a) = &cur {
+                    let starts_new = a.vcl && (matches!(typ, 6 | 7 | 8 | 9) || ((typ == 1 || typ == 5) && fm0));
+                    if !starts_new {
+                        cur = None;
+                    }
+                }
+            }
+            flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
+            break;
+        }
+    }
+    Scan { vs, chunks, items, last_good, audio_n, asz }
+}
+
+pub fn probe(src: &Src, cfg: &Cfg, p: u64, end: u64, need: usize) -> bool {
+    let r = scan(src, cfg, p, end, need);
+    r.items >= need || (r.items >= 1 && r.last_good + 2000 >= end)
+}

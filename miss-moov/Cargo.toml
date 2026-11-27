@@ -2,7 +2,7 @@
 name = "miss-moov"
 version = "0.1.0"
 edition = "2021"
-description = "Khôi phục MP4 thiếu header/moov bằng file tham chiếu cùng thiết bị quay"
+description = "Recover MP4 with missing moov using a reference file from the same device"
 
 [dependencies]
 

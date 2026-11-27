@@ -1,0 +1,284 @@
+//! Phân tích file tham chiếu: ftyp, moov mẫu, thông số từng track.
+
+use super::boxes::{find, parse_boxes, top_boxes, BoxRef};
+use crate::util::{u32_at, u64_at, Res, Src};
+
+/// Audio VBR: khoảng/giá trị phổ biến của kích thước khung và mặt nạ bit hằng số của 2 byte đầu khung.
+#[derive(Clone, Copy)]
+pub struct Vb {
+    pub lo: usize,
+    pub hi: usize,
+    pub mode: usize,
+    pub m: [u8; 2],
+    pub v: [u8; 2],
+    pub aac: bool,
+}
+
+/// Mẫu kích thước cố định của track phụ (vd. text) xen kẽ trong mdat.
+#[derive(Clone, Copy)]
+pub struct Fx {
+    pub size: u32,
+    pub m: [u8; 2],
+    pub v: [u8; 2],
+}
+
+pub struct RefTrack {
+    pub kind: [u8; 4],
+    pub media_ts: u32,
+    pub count: u64,
+    pub dur: u64,
+    pub stsd: Vec<u8>,
+    pub const_size: u32,
+    pub len_size: usize,
+    pub top3: [bool; 8],
+    pub co64: bool,
+    pub codec: [u8; 4],
+    pub vb: Option<Vb>,
+    pub fx: Option<Fx>,
+    pub sig: Vec<(u16, u8)>,
+}
+
+pub struct RefInfo {
+    pub ftyp: Vec<u8>,
+    pub moov: Vec<u8>,
+    pub movie_ts: u32,
+    pub vide: RefTrack,
+    pub soun: Option<RefTrack>,
+    pub fx: Vec<Fx>,
+}
+
+/// Offset từng mẫu, suy ra từ stsc/stco(co64) và danh sách kích thước.
+pub fn sample_offs(stbl: &[BoxRef<'_>], sizes: &[u32]) -> Option<Vec<u64>> {
+    let stsc = find(stbl, b"stsc")?;
+    let (c64, co) = match find(stbl, b"co64") {
+        Some(c) => (true, c),
+        None => (false, find(stbl, b"stco")?),
+    };
+    let (nc, ns) = (u32_at(co, 4)? as usize, u32_at(stsc, 4)? as usize);
+    let (mut out, mut j) = (Vec::with_capacity(sizes.len()), 0usize);
+    for c in 0..nc {
+        while j + 1 < ns && (u32_at(stsc, 8 + 12 * (j + 1))? as usize) <= c + 1 {
+            j += 1;
+        }
+        let mut off = if c64 { u64_at(co, 8 + 8 * c)? } else { u32_at(co, 8 + 4 * c)? as u64 };
+        for _ in 0..u32_at(stsc, 12 + 12 * j)? {
+            if out.len() >= sizes.len() {
+                return Some(out);
+            }
+            out.push(off);
+            off += sizes[out.len() - 1] as u64;
+        }
+    }
+    Some(out)
+}
+
+/// Mặt nạ bit hằng số (m) và giá trị (v) của 2 byte đầu qua các mẫu.
+pub fn learn_heads(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32], only: Option<u32>) -> Option<([u8; 2], [u8; 2])> {
+    let (mut m, mut v, mut first) = ([0xFFu8; 2], [0u8; 2], true);
+    for (&off, &sz) in sample_offs(stbl, sizes)?.iter().zip(sizes) {
+        let mut h = [0u8; 2];
+        if only.map_or(true, |o| sz == o) && src.read_at(off, &mut h) {
+            if first {
+                v = h;
+                first = false;
+            }
+            for t in 0..2 {
+                m[t] &= !(h[t] ^ v[t]);
+            }
+        }
+    }
+    if first || m[0].count_ones() + m[1].count_ones() < 10 {
+        None
+    } else {
+        Some((m, v))
+    }
+}
+
+/// Audio CBR: các vị trí byte (trong mẫu) có giá trị không đổi ở mọi mẫu tham chiếu (vd. AMR: 0x3C mỗi 32 byte).
+pub fn learn_sig(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32]) -> Option<Vec<(u16, u8)>> {
+    let n = *sizes.first()? as usize;
+    if n == 0 || n > 4096 {
+        return None;
+    }
+    let mut it = sample_offs(stbl, sizes)?.into_iter().take(512).filter_map(|o| src.vec_at(o, n));
+    let first = it.next()?;
+    let mut keep = vec![true; n];
+    for b in it {
+        for j in 0..n {
+            keep[j] &= b[j] == first[j];
+        }
+    }
+    Some((0..n).filter(|&j| keep[j]).take(32).map(|j| (j as u16, first[j])).collect())
+}
+
+pub fn learn_vbr(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32], codec: &[u8; 4]) -> Option<Vb> {
+    let (m, v) = learn_heads(src, stbl, sizes, None)?;
+    let mut s = sizes.to_vec();
+    s.sort_unstable();
+    let (mut mode, mut best, mut run) = (s[0], 0, 0);
+    for (t, &x) in s.iter().enumerate() {
+        run = if t > 0 && x == s[t - 1] { run + 1 } else { 1 };
+        if run > best {
+            best = run;
+            mode = x;
+        }
+    }
+    Some(Vb { lo: (s[0] as usize * 3 / 4).max(8), hi: s[s.len() - 1] as usize * 3 / 2, mode: mode as usize, m, v, aac: codec == b"mp4a" })
+}
+
+pub fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
+    let tb = parse_boxes(trak);
+    let mdia = parse_boxes(find(&tb, b"mdia")?);
+    let hdlr = find(&mdia, b"hdlr")?;
+    if hdlr.len() < 12 {
+        return None;
+    }
+    let kind = [hdlr[8], hdlr[9], hdlr[10], hdlr[11]];
+    let mdhd = find(&mdia, b"mdhd")?;
+    let media_ts = if *mdhd.first()? == 0 { u32_at(mdhd, 12)? } else { u32_at(mdhd, 20)? };
+    let minf = parse_boxes(find(&mdia, b"minf")?);
+    let stbl = parse_boxes(find(&minf, b"stbl")?);
+
+    // stts: tổng số mẫu & tổng thời lượng
+    let stts = find(&stbl, b"stts")?;
+    let n = u32_at(stts, 4)? as usize;
+    let (mut count, mut dur) = (0u64, 0u64);
+    for i in 0..n {
+        let c = u32_at(stts, 8 + 8 * i)? as u64;
+        let d = u32_at(stts, 12 + 8 * i)? as u64;
+        count += c;
+        dur += c * d;
+    }
+
+    // stsz: kích thước cố định?
+    let stsz = find(&stbl, b"stsz")?;
+    let mut const_size = u32_at(stsz, 4)?;
+    let sn = u32_at(stsz, 8)? as usize;
+    if const_size == 0 && sn > 0 {
+        let first = u32_at(stsz, 12)?;
+        let mut same = true;
+        for i in 1..sn {
+            if u32_at(stsz, 12 + 4 * i)? != first {
+                same = false;
+                break;
+            }
+        }
+        if same {
+            const_size = first;
+        }
+    }
+
+    let stsd = find(&stbl, b"stsd")?.to_vec();
+    let codec = if stsd.len() >= 16 { [stsd[12], stsd[13], stsd[14], stsd[15]] } else { [0; 4] };
+    let mut len_size = 4usize;
+    if let Some(i) = stsd.windows(4).position(|w| w == b"avcC") {
+        if let Some(b) = stsd.get(i + 8) {
+            len_size = ((*b & 3) + 1) as usize;
+        }
+    }
+
+    // audio: học "3 bit đầu" của byte đầu mỗi khung từ chunk đầu tiên
+    let co64 = find(&stbl, b"co64").is_some();
+    let mut top3 = [false; 8];
+    if &kind == b"soun" && const_size != 0 {
+        let off0 = if co64 {
+            u64_at(find(&stbl, b"co64")?, 8)?
+        } else {
+            u32_at(find(&stbl, b"stco")?, 8)? as u64
+        };
+        let spc = u32_at(find(&stbl, b"stsc")?, 12)? as u64;
+        for i in 0..spc.min(64) {
+            if let Some(b) = src.byte(off0 + i * const_size as u64) {
+                top3[(b >> 5) as usize] = true;
+            }
+        }
+    }
+    // audio VBR / track phụ cỡ cố định (text...): học mặt nạ bit 2 byte đầu mẫu
+    let k = sn.min(8192);
+    let sizes: Option<Vec<u32>> = if const_size != 0 {
+        Some(vec![const_size; k])
+    } else {
+        (0..k).map(|i| u32_at(stsz, 12 + 4 * i)).collect()
+    };
+    let sig = match (&sizes, &kind == b"soun" && const_size != 0) {
+        (Some(sz), true) => learn_sig(src, &stbl, sz).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let (mut vb, mut fx) = (None, None);
+    if let (Some(sz), true) = (&sizes, k > 1) {
+        if &kind == b"soun" && const_size == 0 {
+            vb = learn_vbr(src, &stbl, sz, &codec);
+        } else if &kind != b"vide" && &kind != b"soun" {
+            // cỡ mẫu phổ biến nhất (phải lặp lại ít nhất 2 lần)
+            let mut srt = sz.clone();
+            srt.sort_unstable();
+            let (mut mode, mut best, mut run) = (0u32, 0usize, 0usize);
+            for (t, &x) in srt.iter().enumerate() {
+                run = if t > 0 && x == srt[t - 1] { run + 1 } else { 1 };
+                if run > best {
+                    best = run;
+                    mode = x;
+                }
+            }
+            if best >= 2 && mode > 0 {
+                fx = learn_heads(src, &stbl, sz, Some(mode))
+                    .filter(|(m, _)| m[0].count_ones() + m[1].count_ones() >= 12)
+                    .map(|(m, v)| Fx { size: mode, m, v });
+            }
+        }
+    }
+    Some(RefTrack { kind, media_ts, count, dur, stsd, const_size, len_size, top3, co64, codec, vb, fx, sig })
+}
+
+pub fn analyze_ref(src: &Src) -> Res<RefInfo> {
+    let tops = top_boxes(src);
+    let ftyp_b = tops.iter().find(|t| &t.typ == b"ftyp").ok_or("reference has no ftyp")?;
+    let moov_b = tops.iter().find(|t| &t.typ == b"moov").ok_or("reference has no moov")?;
+    let ftyp = src.vec_at(ftyp_b.start, ftyp_b.size as usize).ok_or("cannot read reference ftyp")?;
+    let moov = src
+        .vec_at(moov_b.start + moov_b.hdr, (moov_b.size - moov_b.hdr) as usize)
+        .ok_or("cannot read reference moov")?;
+
+    let mb = parse_boxes(&moov);
+    let mvhd = find(&mb, b"mvhd").ok_or("reference has no mvhd")?;
+    let ts = if mvhd.first() == Some(&0) { u32_at(mvhd, 12) } else { u32_at(mvhd, 20) };
+    let movie_ts = ts.ok_or("reference mvhd invalid")?;
+
+    let mut vide: Option<RefTrack> = None;
+    let mut soun: Option<RefTrack> = None;
+    let mut fx: Vec<Fx> = Vec::new();
+    for b in &mb {
+        if &b.typ == b"trak" {
+            if let Some(t) = parse_ref_track(src, b.payload) {
+                if &t.kind == b"vide" && vide.is_none() {
+                    vide = Some(t);
+                } else if &t.kind == b"soun" && soun.is_none() {
+                    soun = Some(t);
+                } else if let Some(f) = t.fx {
+                    fx.push(f);
+                }
+            }
+        }
+    }
+    let mut vide = vide.ok_or("reference has no video track")?;
+    if !matches!(&vide.codec, b"avc1" | b"avc3" | b"mp4v") {
+        return Err(format!(
+            "unsupported video codec '{}' (need avc1/avc3/mp4v)",
+            String::from_utf8_lossy(&vide.codec)
+        ));
+    }
+    if vide.count == 0 {
+        return Err("reference video track has no samples".into());
+    }
+    vide.len_size = vide.len_size.clamp(1, 4);
+    if let Some(a) = &soun {
+        if a.count == 0 {
+            soun = None;
+        } else if a.const_size == 0 && a.vb.is_none() {
+            return Err("reference VBR audio: cannot learn frame header".into());
+        } else if &vide.codec == b"mp4v" && (a.const_size == 0 || a.sig.len() < 3) {
+            return Err("mp4v: only CBR audio with a recognizable header (e.g. AMR) or no audio is supported".into());
+        }
+    }
+    Ok(RefInfo { ftyp, moov, movie_ts, vide, soun, fx })
+}
