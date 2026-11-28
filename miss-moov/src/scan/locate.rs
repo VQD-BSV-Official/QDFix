@@ -1,6 +1,7 @@
 //! Tìm vị trí dữ liệu mdat trong file hỏng (3 chiến lược).
 
 use super::audio::head_ok;
+use super::video::nal_head_ok;
 use super::{probe, Cfg};
 use crate::util::{be32, be64, Src};
 
@@ -117,11 +118,7 @@ pub fn locate(src: &Src, cfg: &Cfg) -> Option<Loc> {
             if cfg.mp4v {
                 cand = buf[i..].starts_with(&[0, 0, 1, 0xB6]);
             } else if buf[i] == 0 {
-                let h = buf[i + l];
-                let t = h & 31;
-                if h & 0x80 == 0 && matches!(t, 1 | 5 | 6 | 7 | 8 | 9) {
-                    cand = true;
-                }
+                cand = nal_head_ok(cfg, &buf[i + l..]);
             }
             // ứng viên audio: 3 bit đầu hợp lệ và khung kế tiếp (nếu nằm trong buffer) cũng hợp lệ
             if !cand && cfg.asz > 0 && cfg.top3[(buf[i] >> 5) as usize] {

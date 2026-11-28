@@ -1,6 +1,6 @@
 //! Nhận biết audio (CBR / VBR), mẫu track phụ, và kiểm tra điểm biên giữa các loại dữ liệu.
 
-use super::video::{nal_at, vhead, Nal};
+use super::video::{nal_at, nal_head_ok, vhead, Nal};
 use super::Cfg;
 use crate::mp4::reference::Vb;
 use crate::util::Src;
@@ -89,7 +89,7 @@ pub fn vbr_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32
     let mut found = None;
     for q in v.lo..d.len() {
         let fxh = cfg.fx.iter().any(|f| (d[q] ^ f.v[0]) & f.m[0] == 0);
-        let hn = d.get(q + l).map_or(true, |h| h & 0x80 == 0 && matches!(h & 31, 1 | 5 | 6 | 7 | 8 | 9));
+        let hn = nal_head_ok(cfg, d.get(q + l..).unwrap_or(&[]));
         if (hn || fxh) && (!v.aac || aac_end(&d, q)) {
             let a = p + q as u64;
             if chain_ok(src, cfg, a, end) || skip_fx(src, cfg, a, end).map_or(false, |r| plaus0(src, cfg, r, end)) {

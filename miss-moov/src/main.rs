@@ -1,4 +1,4 @@
-//! miss-moov: khôi phục MP4 bị mất moov/ftyp hoặc bị cắt cụt bằng file tham chiếu cùng thiết bị.
+//! miss-moov: khôi phục MP4 (H.264 / H.265 / MPEG-4) bị mất moov/ftyp hoặc bị cắt cụt bằng file tham chiếu cùng thiết bị.
 //!
 //! Cách dùng: miss-moov <good.mp4> <bad.mp4> [out]
 //!
@@ -41,7 +41,13 @@ fn run(good: &str, bad: &str, out_arg: Option<&str>) -> Res<()> {
     let cfg = scan::Cfg::from_ref(&ri);
     log::info(&format!(
         "video {} | audio {}",
-        if cfg.mp4v { "MPEG-4 Part 2".to_string() } else { format!("H.264 (NAL {}B)", cfg.len_size) },
+        if cfg.mp4v {
+            "MPEG-4 Part 2".to_string()
+        } else if cfg.hevc {
+            format!("H.265/HEVC (NAL {}B)", cfg.len_size)
+        } else {
+            format!("H.264 (NAL {}B)", cfg.len_size)
+        },
         match (&cfg.vb, cfg.asz) {
             (Some(v), _) => format!("VBR {}-{}B (mode {}B)", v.lo, v.hi, v.mode),
             (None, a) if a > 0 => format!("CBR {}B", a),

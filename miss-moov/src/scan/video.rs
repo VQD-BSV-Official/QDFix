@@ -16,11 +16,12 @@ pub fn nal_at(src: &Src, p: u64, end: u64, cfg: &Cfg) -> Nal {
         return Nal::Bad;
     }
     let l = cfg.len_size;
-    if p + l as u64 + 1 > end {
+    let hl = if cfg.hevc { 2usize } else { 1usize }; // độ dài header NAL
+    if p + (l + hl) as u64 > end {
         return Nal::Bad;
     }
     let rem = end - p;
-    let want = if rem < (l + 2) as u64 { rem as usize } else { l + 2 };
+    let want = (rem as usize).min(l + hl + 1);
     let mut buf = [0u8; 8];
     if !src.read_at(p, &mut buf[..want]) {
         return Nal::Bad;
@@ -30,25 +31,60 @@ pub fn nal_at(src: &Src, p: u64, end: u64, cfg: &Cfg) -> Nal {
         len = (len << 8) | *b as u64;
     }
     let h = buf[l];
-    if h & 0x80 != 0 {
-        return Nal::Bad;
-    }
-    let typ = h & 31;
-    let ri = (h >> 5) & 3;
-    let ok = match typ {
-        1 => true,
-        5 | 7 | 8 => ri != 0,
-        6 | 9 => ri == 0,
-        _ => false,
+    let typ: u8 = if cfg.hevc {
+        // HEVC: forbidden_zero_bit=0, nuh_layer_id=0, nuh_temporal_id_plus1 = 1..7.
+        // Quy về mã kiểu H.264 để phần quét dùng chung: 1 = lát thường, 5 = IRAP (sync),
+        // 6 = NAL mở đầu AU (VPS/SPS/PPS/AUD/SEI tiền tố), 12 = NAL thuộc AU hiện tại (EOS/EOB/FD/SEI hậu tố).
+        let b1 = buf[l + 1];
+        if h & 0x81 != 0 || !(1..=7).contains(&b1) {
+            return Nal::Bad;
+        }
+        match (h >> 1) & 63 {
+            0..=9 => 1,
+            16..=21 => 5,
+            32..=35 | 39 => 6,
+            36..=38 | 40 => 12,
+            _ => return Nal::Bad,
+        }
+    } else {
+        if h & 0x80 != 0 {
+            return Nal::Bad;
+        }
+        let typ = h & 31;
+        let ri = (h >> 5) & 3;
+        let ok = match typ {
+            1 => true,
+            5 | 7 | 8 => ri != 0,
+            6 | 9 => ri == 0,
+            _ => false,
+        };
+        if !ok {
+            return Nal::Bad;
+        }
+        typ
     };
-    if !ok || len == 0 || len > 256 * 1024 * 1024 {
+    if len == 0 || len > 256 * 1024 * 1024 {
         return Nal::Bad;
     }
-    let fm0 = (typ == 1 || typ == 5) && want > l + 1 && buf[l + 1] & 0x80 != 0;
+    // first_mb_in_slice == 0 (H.264) / first_slice_segment_in_pic_flag == 1 (HEVC): bit đầu của slice header
+    let fm0 = (typ == 1 || typ == 5) && want > l + hl && buf[l + hl] & 0x80 != 0;
     if p + l as u64 + len > end {
         Nal::Trunc { typ, fm0 }
     } else {
         Nal::Ok { len, typ, fm0 }
+    }
+}
+
+/// Header NAL (byte đầu của NAL, kèm byte kế nếu có) có thể là NAL mở đầu một khung video không?
+/// Thiếu byte thì coi là hợp lệ.
+pub fn nal_head_ok(cfg: &Cfg, h: &[u8]) -> bool {
+    let Some(&b0) = h.first() else { return true };
+    if cfg.hevc {
+        b0 & 0x81 == 0
+            && matches!((b0 >> 1) & 63, 0..=9 | 16..=21 | 32..=35 | 39)
+            && h.get(1).map_or(true, |&b1| (1..=7).contains(&b1))
+    } else {
+        b0 & 0x80 == 0 && matches!(b0 & 31, 1 | 5 | 6 | 7 | 8 | 9)
     }
 }
 

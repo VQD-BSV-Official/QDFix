@@ -175,6 +175,11 @@ pub fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
         if let Some(b) = stsd.get(i + 8) {
             len_size = ((*b & 3) + 1) as usize;
         }
+    } else if let Some(i) = stsd.windows(4).position(|w| w == b"hvcC") {
+        // hvcC: lengthSizeMinusOne nằm ở byte 21 của payload
+        if let Some(b) = stsd.get(i + 4 + 21) {
+            len_size = ((*b & 3) + 1) as usize;
+        }
     }
 
     // audio: học "3 bit đầu" của byte đầu mỗi khung từ chunk đầu tiên
@@ -261,9 +266,9 @@ pub fn analyze_ref(src: &Src) -> Res<RefInfo> {
         }
     }
     let mut vide = vide.ok_or("reference has no video track")?;
-    if !matches!(&vide.codec, b"avc1" | b"avc3" | b"mp4v") {
+    if !matches!(&vide.codec, b"avc1" | b"avc3" | b"hvc1" | b"hev1" | b"mp4v") {
         return Err(format!(
-            "unsupported video codec '{}' (need avc1/avc3/mp4v)",
+            "unsupported video codec '{}' (need avc1/avc3/hvc1/hev1/mp4v)",
             String::from_utf8_lossy(&vide.codec)
         ));
     }

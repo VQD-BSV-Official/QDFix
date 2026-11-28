@@ -16,6 +16,7 @@ pub struct Cfg {
     pub vb: Option<Vb>,
     pub fx: Vec<Fx>,
     pub mp4v: bool,
+    pub hevc: bool,
     pub sig: Vec<(u16, u8)>,
 }
 
@@ -29,6 +30,7 @@ impl Cfg {
             vb: ri.soun.as_ref().and_then(|a| a.vb),
             fx: ri.fx.clone(),
             mp4v: &ri.vide.codec == b"mp4v",
+            hevc: matches!(&ri.vide.codec, b"hvc1" | b"hev1"),
             sig: ri.soun.as_ref().map_or(Vec::new(), |a| a.sig.clone()),
         }
     }
