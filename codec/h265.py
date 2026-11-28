@@ -73,16 +73,16 @@ def classify(chunk):
       forbidden_zero_bit (1) | nal_unit_type (6) | nuh_layer_id (6) | nuh_temporal_id_plus1 (3)
     """
     if len(chunk) < 2:
-        return "Quá ngắn", False
+        return "Too short", False
 
     if chunk[0] & 0x80:
-        return "Không hợp lệ (forbidden_zero_bit=1)", False
+        return "Invalid (forbidden_zero_bit=1)", False
 
     nal_type = (chunk[0] >> 1) & 0x3F
     layer_id = ((chunk[0] & 0x01) << 5) | (chunk[1] >> 3)
     tid_plus1 = chunk[1] & 0x07
     if tid_plus1 == 0:
-        return "Không hợp lệ (temporal_id_plus1=0)", False
+        return "Invalid (temporal_id_plus1=0)", False
 
     name = NAL_NAMES.get(nal_type, f"NAL type {nal_type}")
 
@@ -95,7 +95,7 @@ def classify(chunk):
         first_slice_in_pic = br.read_bit()
         if not first_slice_in_pic:
             # Slice tiếp theo của cùng frame: cần SPS/PPS mới đọc được tiếp
-            return f"{name} (slice tiếp theo)", False
+            return f"{name} (next slice)", False
 
         if 16 <= nal_type <= 23:           # IRAP
             br.read_bit()                  # no_output_of_prior_pics_flag

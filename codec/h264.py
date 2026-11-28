@@ -58,7 +58,7 @@ def classify(chunk):
     Trả về (nhãn, là_slice_đầu_frame)."""
     nal_header = chunk[0]
     if nal_header & 0x80:
-        return "Không hợp lệ (forbidden_zero_bit=1)", False
+        return "Invalid (forbidden_zero_bit=1)", False
 
     nal_type = nal_header & 0x1F
     name = NAL_NAMES.get(nal_type, f"NAL type {nal_type}")
