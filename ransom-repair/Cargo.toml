@@ -1,10 +1,11 @@
 [package]
 name = "ransom-repair"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Rebuild MP4 files whose head (ftyp/mdat header) is missing or overwritten but whose moov atom survived"
 
-[dependencies]
+[build-dependencies]
+winres = "0.1"
 
 [profile.release]
 opt-level = 3

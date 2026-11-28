@@ -1,10 +1,11 @@
 [package]
 name = "miss-moov"
-version = "0.1.0"
+version = "1.0.2"
 edition = "2021"
 description = "Recover MP4 with missing moov using a reference file from the same device"
 
-[dependencies]
+[build-dependencies]
+winres = "0.1"
 
 [profile.release]
 opt-level = 3
