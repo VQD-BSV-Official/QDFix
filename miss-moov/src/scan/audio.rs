@@ -51,7 +51,18 @@ pub fn skip_fx(src: &Src, cfg: &Cfg, p: u64, end: u64) -> Option<u64> {
 // ── audio VBR ──
 
 pub fn head_ok(v: &Vb, h: &[u8]) -> bool {
-    h.len() >= 2 && (h[0] ^ v.v[0]) & v.m[0] == 0 && (h[1] ^ v.v[1]) & v.m[1] == 0
+    // m3 = 0 (cách học cũ): byte thứ 3 không bị kiểm tra, lead = None -> hành vi y như trước.
+    if h.len() >= 2
+        && (h[0] ^ v.v[0]) & v.m[0] == 0
+        && (h[1] ^ v.v[1]) & v.m[1] == 0
+        && (h.len() < 3 || (h[2] ^ v.v3) & v.m3 == 0)
+    {
+        return true;
+    }
+    match v.lead {
+        Some(l) => h.len() >= 3 && h[..3] == l[..],
+        None => false,
+    }
 }
 
 /// Khung AAC kết thúc bằng phần tử END (3 bit 111) rồi đệm 0 tới biên byte: kiểm tra tại biên q.
@@ -79,8 +90,9 @@ pub fn chain_ok(src: &Src, cfg: &Cfg, mut q: u64, end: u64) -> bool {
 /// hợp lệ (hoặc hết dữ liệu); biên khung bên trong chọn bằng DP: ứng viên = đầu khung khớp mặt nạ học được
 /// (+ END của AAC), chi phí thấp nhất khi cỡ khung bằng giá trị phổ biến của tham chiếu.
 pub fn vbr_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32>> {
-    let mut h = [0u8; 2];
-    if !src.read_at(p, &mut h) || !head_ok(v, &h) {
+    let mut h = [0u8; 3];
+    let hn = (end.saturating_sub(p) as usize).min(3);
+    if hn < 2 || !src.read_at(p, &mut h[..hn]) || !head_ok(v, &h[..hn]) {
         return None;
     }
     let avail = end - p;
@@ -114,6 +126,33 @@ pub fn vbr_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32
     };
     let d = &d[..n];
     let cand = |q: usize| q + 1 < n && head_ok(v, &d[q..]) && (!v.aac || aac_end(d, q));
+    // Chế độ mạnh: đầu khung (3 byte) + END của AAC đủ tin cậy -> cắt tại ứng viên đầu tiên cách >= lo.
+    // (DP theo "cỡ phổ biến" sẽ gộp các khung khi cỡ khung dao động rộng.) Không cắt trọn được thì dùng DP cũ.
+    if v.strong {
+        let mut out: Vec<u32> = Vec::new();
+        let mut st = 0usize;
+        while st < n {
+            let mut nx: Option<usize> = None;
+            for q in st + v.lo..=(st + v.hi).min(n) {
+                let ok = if q == n { !tail || !v.aac || aac_end(d, n) } else { cand(q) };
+                if ok {
+                    nx = Some(q);
+                    break;
+                }
+            }
+            match nx {
+                Some(q) => {
+                    out.push((q - st) as u32);
+                    st = q;
+                }
+                None => break,
+            }
+        }
+        // cuối file bị cắt giữa khung: bỏ khung dở
+        if st == n || (tail && !out.is_empty() && n - st <= v.hi) {
+            return Some(out).filter(|o| !o.is_empty());
+        }
+    }
     const INF: u32 = u32::MAX;
     let dp = |strict: bool| {
         let mut best = vec![INF; n + 1];
