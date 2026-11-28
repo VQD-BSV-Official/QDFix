@@ -63,7 +63,7 @@ pub fn nal_at(src: &Src, p: u64, end: u64, cfg: &Cfg) -> Nal {
         }
         typ
     };
-    if len == 0 || len > 256 * 1024 * 1024 {
+    if len == 0 || len > cfg.max_nal {
         return Nal::Bad;
     }
     // first_mb_in_slice == 0 (H.264) / first_slice_segment_in_pic_flag == 1 (HEVC): bit đầu của slice header

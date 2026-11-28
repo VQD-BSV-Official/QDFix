@@ -17,6 +17,7 @@ pub struct Cfg {
     pub fx: Vec<Fx>,
     pub mp4v: bool,
     pub hevc: bool,
+    pub max_nal: u64, // NAL video dài hơn mức này coi là sai (suy từ khung lớn nhất của tham chiếu)
     pub sig: Vec<(u16, u8)>,
 }
 
@@ -31,6 +32,7 @@ impl Cfg {
             fx: ri.fx.clone(),
             mp4v: &ri.vide.codec == b"mp4v",
             hevc: matches!(&ri.vide.codec, b"hvc1" | b"hev1"),
+            max_nal: (ri.vide.max_size as u64 * 8).max(4 << 20).min(256 << 20),
             sig: ri.soun.as_ref().map_or(Vec::new(), |a| a.sig.clone()),
         }
     }

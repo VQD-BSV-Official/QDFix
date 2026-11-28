@@ -36,6 +36,7 @@ pub struct RefTrack {
     pub vb: Option<Vb>,
     pub fx: Option<Fx>,
     pub sig: Vec<(u16, u8)>,
+    pub max_size: u32, // kích thước mẫu lớn nhất trong tham chiếu
     pub std: f64, // độ lệch chuẩn kích thước mẫu (dùng để nhận ra track nào là track nào)
 }
 
@@ -242,7 +243,8 @@ pub fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
         }
         _ => 0.0,
     };
-    Some(RefTrack { kind, media_ts, count, dur, stsd, const_size, len_size, top3, co64, codec, vb, fx, sig, std })
+    let max_size = sizes.as_ref().and_then(|s| s.iter().copied().max()).unwrap_or(0);
+    Some(RefTrack { kind, media_ts, count, dur, stsd, const_size, len_size, top3, co64, codec, vb, fx, sig, std, max_size })
 }
 
 pub fn analyze_ref(src: &Src) -> Res<RefInfo> {

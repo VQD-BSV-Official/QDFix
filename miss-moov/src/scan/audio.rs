@@ -83,24 +83,33 @@ pub fn vbr_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32
     if !src.read_at(p, &mut h) || !head_ok(v, &h) {
         return None;
     }
-    let cap = (end - p).min(v.hi as u64 * 48) as usize;
-    let d = src.vec_at(p, cap)?;
+    let avail = end - p;
     let l = cfg.len_size;
-    let mut found = None;
-    for q in v.lo..d.len() {
-        let fxh = cfg.fx.iter().any(|f| (d[q] ^ f.v[0]) & f.m[0] == 0);
-        let hn = nal_head_ok(cfg, d.get(q + l..).unwrap_or(&[]));
-        if (hn || fxh) && (!v.aac || aac_end(&d, q)) {
-            let a = p + q as u64;
-            if chain_ok(src, cfg, a, end) || skip_fx(src, cfg, a, end).map_or(false, |r| plaus0(src, cfg, r, end)) {
-                found = Some(q);
-                break;
+    // Đoạn audio có thể dài hơn nhiều so với thường lệ (vd. video xen giữa bị mất): chưa thấy điểm kết thúc thì nhìn xa hơn.
+    let mut cap = avail.min(v.hi as u64 * 48);
+    let (d, found) = loop {
+        let d = src.vec_at(p, cap as usize)?;
+        let mut found: Option<usize> = None;
+        for q in v.lo..d.len() {
+            let fxh = cfg.fx.iter().any(|f| (d[q] ^ f.v[0]) & f.m[0] == 0);
+            let hn = nal_head_ok(cfg, d.get(q + l..).unwrap_or(&[]));
+            if (hn || fxh) && (!v.aac || aac_end(&d, q)) {
+                let a = p + q as u64;
+                if chain_ok(src, cfg, a, end) || skip_fx(src, cfg, a, end).map_or(false, |r| plaus0(src, cfg, r, end)) {
+                    found = Some(q);
+                    break;
+                }
             }
         }
-    }
+        if found.is_some() || cap >= avail || cap >= (16 << 20) {
+            break (d, found);
+        }
+        cap = (cap * 4).min(avail).min(16 << 20);
+    };
+    let cap = cap as usize;
     let (n, tail) = match found {
         Some(q) => (q, false),
-        None if cap as u64 == end - p => (cap, true), // hết dữ liệu
+        None if cap as u64 == avail => (cap, true), // hết dữ liệu
         None => return None,
     };
     let d = &d[..n];
