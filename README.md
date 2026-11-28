@@ -30,17 +30,47 @@
 miss-moov/
 ├── Cargo.toml
 └── src/
-    ├── main.rs        # Entry point, arguments, runs 5 steps
-    ├── log.rs         # Logging and error handling (English)
+    ├── main.rs        # Entry point, arguments (-vid, -aud, --2track), runs the steps
+    ├── log.rs         # Logging, usage menu and error handling (English)
     ├── util.rs        # Byte helpers, Src (file reading)
+    ├── extract.rs     # Raw stream output: .h264/.h265/.m4v, .aac/.mp3/.amr/.awb/.pcm
     ├── mp4/
+    │   ├── mod.rs
     │   ├── boxes.rs       # MP4 box parser
     │   └── reference.rs   # Reference file analysis
     ├── scan/
+    │   ├── mod.rs         # Sample/chunk scanning
     │   ├── locate.rs      # Locate mdat
     │   ├── video.rs       # H.264 (MP4), H.265 (HEVC) MP4V (3GP)
     │   └── audio.rs       # CBR/VBR, auxiliary tracks
     └── build/
+        ├── mod.rs
         ├── moov.rs        # Build stbl/moov
         └── output.rs      # Layout selection and file writing
+```
+
+
+## Usage
+```text
+miss-moov - recover MP4 with missing moov using a reference file
+Usage: miss-moov <good.mp4> <bad.mp4> [-vid] [-aud] [--2track]
+
+  good.mp4  intact file, same device/settings
+  bad.mp4   broken file (no moov / truncated)
+
+Output (default: <bad>_R.mp4, a repaired MP4):
+  -vid      extract raw video  -> <bad>_vid.<ext>
+  -aud      extract raw audio  -> <bad>_aud.<ext>
+            (-vid and -aud can be combined; one scan)
+  --2track  reference has 2 audio tracks stored back to back: split them
+            (with -aud: <bad>_aud1.<ext> + <bad>_aud2.<ext>)
+
+Extensions follow the reference codec:
+  video  H.264 .h264 | H.265 .h265 | MPEG-4 .m4v
+  audio  AAC .aac | MP3 .mp3 | AMR .amr | PCM .pcm
+
+Examples:
+  miss-moov good.mp4 bad.mp4
+  miss-moov good.mp4 bad.mp4 -vid -aud
+  miss-moov good.mp4 bad.mp4 -aud --2track
 ```
