@@ -36,6 +36,7 @@ pub struct RefTrack {
     pub vb: Option<Vb>,
     pub fx: Option<Fx>,
     pub sig: Vec<(u16, u8)>,
+    pub std: f64, // độ lệch chuẩn kích thước mẫu (dùng để nhận ra track nào là track nào)
 }
 
 pub struct RefInfo {
@@ -44,6 +45,7 @@ pub struct RefInfo {
     pub movie_ts: u32,
     pub vide: RefTrack,
     pub soun: Option<RefTrack>,
+    pub soun2: Option<RefTrack>, // track audio thứ hai (nếu có)
     pub fx: Vec<Fx>,
 }
 
@@ -232,7 +234,15 @@ pub fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
             }
         }
     }
-    Some(RefTrack { kind, media_ts, count, dur, stsd, const_size, len_size, top3, co64, codec, vb, fx, sig })
+    let std = match &sizes {
+        Some(sz) if !sz.is_empty() => {
+            let n = sz.len() as f64;
+            let mean = sz.iter().map(|&x| x as f64).sum::<f64>() / n;
+            (sz.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n).sqrt()
+        }
+        _ => 0.0,
+    };
+    Some(RefTrack { kind, media_ts, count, dur, stsd, const_size, len_size, top3, co64, codec, vb, fx, sig, std })
 }
 
 pub fn analyze_ref(src: &Src) -> Res<RefInfo> {
@@ -251,6 +261,7 @@ pub fn analyze_ref(src: &Src) -> Res<RefInfo> {
 
     let mut vide: Option<RefTrack> = None;
     let mut soun: Option<RefTrack> = None;
+    let mut soun2: Option<RefTrack> = None;
     let mut fx: Vec<Fx> = Vec::new();
     for b in &mb {
         if &b.typ == b"trak" {
@@ -259,6 +270,8 @@ pub fn analyze_ref(src: &Src) -> Res<RefInfo> {
                     vide = Some(t);
                 } else if &t.kind == b"soun" && soun.is_none() {
                     soun = Some(t);
+                } else if &t.kind == b"soun" && soun2.is_none() {
+                    soun2 = Some(t);
                 } else if let Some(f) = t.fx {
                     fx.push(f);
                 }
@@ -285,5 +298,8 @@ pub fn analyze_ref(src: &Src) -> Res<RefInfo> {
             return Err("mp4v: only CBR audio with a recognizable header (e.g. AMR) or no audio is supported".into());
         }
     }
-    Ok(RefInfo { ftyp, moov, movie_ts, vide, soun, fx })
+    if matches!(&soun2, Some(a) if a.count == 0) {
+        soun2 = None;
+    }
+    Ok(RefInfo { ftyp, moov, movie_ts, vide, soun, soun2, fx })
 }

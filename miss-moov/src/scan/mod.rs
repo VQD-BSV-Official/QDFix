@@ -182,6 +182,29 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
     Scan { vs, chunks, items, last_good, audio_n, asz }
 }
 
+/// Khung audio (offset, kích thước) của từng đoạn audio liên tiếp, theo thứ tự trong file.
+pub fn audio_runs(sc: &Scan, cfg: &Cfg) -> Vec<Vec<(u64, u32)>> {
+    let mut runs: Vec<Vec<(u64, u32)>> = Vec::new();
+    let mut k = 0usize;
+    for c in sc.chunks.iter().filter(|c| !c.video) {
+        let mut off = c.off;
+        let mut run: Vec<(u64, u32)> = Vec::with_capacity(c.count as usize);
+        for _ in 0..c.count {
+            let sz: u32 = if cfg.vb.is_some() {
+                let s = sc.asz.get(k).copied().unwrap_or(0);
+                k += 1;
+                s
+            } else {
+                cfg.asz as u32
+            };
+            run.push((off, sz));
+            off += sz as u64;
+        }
+        runs.push(run);
+    }
+    runs
+}
+
 pub fn probe(src: &Src, cfg: &Cfg, p: u64, end: u64, need: usize) -> bool {
     let r = scan(src, cfg, p, end, need);
     r.items >= need || (r.items >= 1 && r.last_good + 2000 >= end)

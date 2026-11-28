@@ -1,6 +1,6 @@
 //! miss-moov: khôi phục MP4 (H.264 / H.265 / MPEG-4) bị mất moov/ftyp hoặc bị cắt cụt bằng file tham chiếu cùng thiết bị.
 //!
-//! Cách dùng: miss-moov <good.mp4> <bad.mp4> [out]
+//! Cách dùng: miss-moov <good.mp4> <bad.mp4> [out] [--2track]
 //!
 //! Các bước:
 //!  1. mp4::reference  - học cấu hình từ file tham chiếu
@@ -21,10 +21,43 @@ use std::process;
 
 use build::moov::{durs_rle, NewTrack};
 use build::output;
-use mp4::reference::analyze_ref;
+use mp4::reference::{analyze_ref, RefTrack};
 use util::{Res, Src};
 
-fn run(good: &str, bad: &str, out_arg: Option<&str>) -> Res<()> {
+/// --2track: mỗi đoạn audio liên tiếp chia đôi, nửa đầu cho track 1, nửa sau cho track 2.
+fn split_halves(runs: &[Vec<(u64, u32)>]) -> (Vec<(u64, u32)>, Vec<(u64, u32)>) {
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for r in runs {
+        let h = r.len() / 2;
+        a.extend_from_slice(&r[..h]);
+        b.extend_from_slice(&r[h..]);
+    }
+    (a, b)
+}
+
+fn std_of(v: &[(u64, u32)]) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let n = v.len() as f64;
+    let mean = v.iter().map(|x| x.1 as f64).sum::<f64>() / n;
+    (v.iter().map(|x| (x.1 as f64 - mean).powi(2)).sum::<f64>() / n).sqrt()
+}
+
+fn mk_audio(frames: &[(u64, u32)], rt: &RefTrack) -> NewTrack {
+    let (d, md) = durs_rle(frames.len() as u64, rt);
+    NewTrack {
+        n: frames.len() as u64,
+        sizes: frames.iter().map(|f| f.1).collect(),
+        const_size: rt.const_size,
+        chunks: frames.iter().map(|f| (f.0, 1u32)).collect(),
+        sync: Vec::new(),
+        durs: d,
+        media_dur: md,
+    }
+}
+
+fn run(good: &str, bad: &str, out_arg: Option<&str>, two: bool) -> Res<()> {
     let out = match out_arg {
         Some(o) => o.to_string(),
         None => output::default_out(bad),
@@ -83,45 +116,73 @@ fn run(good: &str, bad: &str, out_arg: Option<&str>) -> Res<()> {
         durs: vdurs,
         media_dur: vmd,
     };
-    let at: Option<NewTrack> = match (&ri.soun, na) {
-        (Some(rt), n) if n > 0 => {
-            let (d, md) = durs_rle(n, rt);
-            Some(NewTrack {
-                n,
+    let runs = if two { scan::audio_runs(&sc, &cfg) } else { Vec::new() };
+    let mut ats: Vec<NewTrack> = Vec::new();
+    if let (Some(rt), true) = (&ri.soun, na > 0) {
+        if two {
+            let rt2 = ri.soun2.as_ref().ok_or("--2track: reference has no second audio track")?;
+            let (mut fa, mut fb) = split_halves(&runs);
+            // track nào là track nào: so độ lệch chuẩn kích thước khung với tham chiếu
+            let (r1, r2) = (rt.std, rt2.std);
+            if !fa.is_empty()
+                && !fb.is_empty()
+                && r1.max(r2) > 1.2 * r1.min(r2)
+                && (r1 > r2) != (std_of(&fa) > std_of(&fb))
+            {
+                std::mem::swap(&mut fa, &mut fb);
+                log::info("2 tracks: halves swapped to match reference");
+            }
+            log::info(&format!("2 audio tracks: {} + {} frames", fa.len(), fb.len()));
+            ats.push(mk_audio(&fa, rt));
+            ats.push(mk_audio(&fb, rt2));
+        } else {
+            let (d, md) = durs_rle(na, rt);
+            ats.push(NewTrack {
+                n: na,
                 sizes: std::mem::take(&mut sc.asz),
                 const_size: rt.const_size,
                 chunks: sc.chunks.iter().filter(|c| !c.video).map(|c| (c.off, c.count)).collect(),
                 sync: Vec::new(),
                 durs: d,
                 media_dur: md,
-            })
+            });
+            if ri.soun2.is_some() {
+                log::info("note: reference has 2 audio tracks; add --2track if the audio comes out 2x too long");
+            }
         }
-        _ => None,
-    };
+    } else if two {
+        return Err("--2track: no audio recovered".into());
+    }
 
     log::step(4, "Build moov");
-    let plan = output::plan(&ri, &vt, at.as_ref(), &loc, data_len)?;
+    let atr: Vec<&NewTrack> = ats.iter().collect();
+    let plan = output::plan(&ri, &vt, &atr, &loc, data_len)?;
 
     log::step(5, &format!("Write: {}", out));
     log::info(&format!("layout: {}", plan.layout.label(plan.shift)));
     output::write(&bsrc, &out, &loc, &plan, data_len)?;
 
     let mut summary = format!("Done. video {}", log::fmt_time(vt.media_dur, ri.vide.media_ts));
-    if let (Some(a), Some(rt)) = (&at, &ri.soun) {
-        summary.push_str(&format!(" | audio {}", log::fmt_time(a.media_dur, rt.media_ts)));
+    for (i, a) in ats.iter().enumerate() {
+        let rt = if i == 0 { ri.soun.as_ref() } else { ri.soun2.as_ref() };
+        if let Some(rt) = rt {
+            summary.push_str(&format!(" | audio{} {}", i + 1, log::fmt_time(a.media_dur, rt.media_ts)));
+        }
     }
     log::done(&summary, &out);
     Ok(())
 }
 
 fn main() {
-    let a: Vec<String> = env::args().collect();
-    if a.len() < 3 || a.len() > 4 {
+    let raw: Vec<String> = env::args().skip(1).collect();
+    let two = raw.iter().any(|s| s == "--2track");
+    let a: Vec<&String> = raw.iter().filter(|s| !s.starts_with("--")).collect();
+    if a.len() < 2 || a.len() > 3 || raw.iter().any(|s| s.starts_with("--") && s != "--2track") {
         log::usage();
         process::exit(2);
     }
-    let out = a.get(3).map(|s| s.as_str());
-    if let Err(e) = run(&a[1], &a[2], out) {
+    let out = a.get(2).map(|s| s.as_str());
+    if let Err(e) = run(a[0], a[1], out, two) {
         log::error(&e);
         process::exit(1);
     }

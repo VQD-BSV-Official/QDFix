@@ -71,9 +71,9 @@ pub struct Plan {
     pub shift: i64,
 }
 
-pub fn plan(ri: &RefInfo, vt: &NewTrack, at: Option<&NewTrack>, loc: &Loc, data_len: u64) -> Res<Plan> {
+pub fn plan(ri: &RefInfo, vt: &NewTrack, ats: &[&NewTrack], loc: &Loc, data_len: u64) -> Res<Plan> {
     let use64 = ri.vide.co64 || loc.data_start + data_len + (4 << 20) > 0xFFFF_FFF0;
-    let moov0 = build_moov(ri, vt, at, 0, use64);
+    let moov0 = build_moov(ri, vt, ats, 0, use64);
     let ftyp: Vec<u8> = loc.ftyp.clone().unwrap_or_else(|| ri.ftyp.clone());
     let fl = ftyp.len() as u64;
     let ml = moov0.len() as u64;
@@ -99,7 +99,7 @@ pub fn plan(ri: &RefInfo, vt: &NewTrack, at: Option<&NewTrack>, loc: &Loc, data_
         Layout::Shifted => (fl + hdr) as i64 - d_old as i64,
         _ => 0,
     };
-    let moov = build_moov(ri, vt, at, shift, use64);
+    let moov = build_moov(ri, vt, ats, shift, use64);
     if moov.len() as u64 != ml {
         return Err("internal error: moov size changed".into());
     }

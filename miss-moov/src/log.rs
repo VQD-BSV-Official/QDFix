@@ -18,10 +18,12 @@ pub fn error(msg: &str) {
 
 pub fn usage() {
     eprintln!("miss-moov - recover MP4 with missing moov using a reference file\n");
-    eprintln!("Usage: miss-moov <good.mp4> <bad.mp4> [out]");
+    eprintln!("Usage: miss-moov <good.mp4> <bad.mp4> [out] [--2track]");
     eprintln!("  good.mp4  intact file, same device/settings");
     eprintln!("  bad.mp4   broken file (no moov / truncated)");
     eprintln!("  out       optional, default <bad>_R.mp4");
+    eprintln!("  --2track  reference has 2 audio tracks stored back to back: split them");
+    eprintln!("            (without it the repaired audio comes out 2x too long)");
 }
 
 pub fn fmt_time(ticks: u64, ts: u32) -> String {

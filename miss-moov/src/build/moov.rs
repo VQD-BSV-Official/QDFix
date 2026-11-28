@@ -221,12 +221,13 @@ pub fn build_trak(payload: &[u8], nt: &NewTrack, rt: &RefTrack, movie_ts: u32, s
     (mk(b"trak", &res), tdur)
 }
 
-pub fn build_moov(ri: &RefInfo, vt: &NewTrack, at: Option<&NewTrack>, shift: i64, use64: bool) -> Vec<u8> {
+pub fn build_moov(ri: &RefInfo, vt: &NewTrack, ats: &[&NewTrack], shift: i64, use64: bool) -> Vec<u8> {
     let boxes = parse_boxes(&ri.moov);
     let mut traks: Vec<u8> = Vec::new();
     let mut maxdur = 0u64;
     let mut seen_v = false;
-    let mut seen_a = false;
+    let mut na = 0usize; // số track audio đã dựng
+    let refs: Vec<&RefTrack> = ri.soun.iter().chain(ri.soun2.iter()).collect();
     for b in &boxes {
         if &b.typ != b"trak" {
             continue;
@@ -243,9 +244,10 @@ pub fn build_moov(ri: &RefInfo, vt: &NewTrack, at: Option<&NewTrack>, shift: i64
         let (nt, rt): (&NewTrack, &RefTrack) = if &kind == b"vide" && !seen_v {
             seen_v = true;
             (vt, &ri.vide)
-        } else if &kind == b"soun" && !seen_a && at.is_some() && ri.soun.is_some() {
-            seen_a = true;
-            (at.unwrap(), ri.soun.as_ref().unwrap())
+        } else if &kind == b"soun" && na < ats.len() && na < refs.len() {
+            let pair = (ats[na], refs[na]);
+            na += 1;
+            pair
         } else {
             continue; // bỏ các track khác (không có dữ liệu để dựng lại)
         };
