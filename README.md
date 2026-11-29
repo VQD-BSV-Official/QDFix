@@ -54,6 +54,8 @@ miss-moov/
 
 > [!NOTE]
 > The tool is **still incomplete**. Support depends on the sample/chunk layout of each device, so contributions are welcome.
+> I've actually thought about this, and I've tried recovery and succeeded, but it's incredibly labor-intensive. I do offer recovery services for cases like this, but there's a cost involved because it's extremely difficult.
+<img width="970" height="75" alt="image" src="https://github.com/user-attachments/assets/6c1f13dc-1b9e-416b-8fb4-52daa540475f" />
 
 | Device / Brand | Video | Audio | Status |
 |---|---|---|---|
