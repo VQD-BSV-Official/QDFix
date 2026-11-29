@@ -61,19 +61,6 @@ miss-moov/
 | _SonyXAVC_ | H.264 | PCM | ✅ Tested |
 | _Nvidia Shadowplay_ | H.264 | 2 audio tracks (`--2track`) | ✅ Tested |
 
-## Contributing
-
-Your device isn't listed, or your file can't be recovered? Help improve the tool:
-
-- Open an **Issue** / **Pull Request** with the device model, codec, and the command you ran.
-- Or **send the files by email** to **QDai.Dev08@gmail.com** with:
-  - `good.mp4`: an intact file from the same device and settings
-  - `bad.mp4`: the broken file (if it is large, the first part including the `mdat` start is enough)
-  - Device model, firmware, and the error output of `miss-moov`
-
-Files sent are used only for debugging and adding device support.
-
-
 
 ## Usage
 ```text
@@ -100,3 +87,15 @@ Examples:
   miss-moov good.mp4 bad.mp4 -vid -aud
   miss-moov good.mp4 bad.mp4 -aud --2track
 ```
+
+## Contributing
+
+Your device isn't listed, or your file can't be recovered? Help improve the tool:
+
+- Open an **Issue** / **Pull Request** with the device model, codec, and the command you ran.
+- Or **send the files by email** to **QDai.Dev08@gmail.com** with:
+  - `good.mp4`: an intact file from the same device and settings
+  - `bad.mp4`: the broken file (if it is large, the first part including the `mdat` start is enough)
+  - Device model, firmware, and the error output of `miss-moov`
+
+Files sent are used only for debugging and adding device support.
