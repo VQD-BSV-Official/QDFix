@@ -41,13 +41,38 @@ miss-moov/
     ├── scan/
     │   ├── mod.rs         # Sample/chunk scanning
     │   ├── locate.rs      # Locate mdat
-    │   ├── video.rs       # H.264 (MP4), H.265 (HEVC) MP4V (3GP)
+    │   ├── video.rs       # H.264 (AVC), H.265 (HEVC), MP4V (3GP)
     │   └── audio.rs       # CBR/VBR, auxiliary tracks
     └── build/
         ├── mod.rs
         ├── moov.rs        # Build stbl/moov
         └── output.rs      # Layout selection and file writing
 ```
+
+
+## Supported Devices
+
+> [!NOTE]
+> The tool is **still incomplete**. Support depends on the sample/chunk layout of each device, so contributions are welcome.
+
+| Device / Brand | Video | Audio | Status |
+|---|---|---|---|
+| _DJI_ | H.264, H.265 | AAC | ✅ Tested |
+| _SonyXAVC_ | H.264 | PCM | ✅ Tested |
+| _Nvidia Shadowplay_ | H.264 | 2 audio tracks (`--2track`) | ✅ Tested |
+
+## Contributing
+
+Your device isn't listed, or your file can't be recovered? Help improve the tool:
+
+- Open an **Issue** / **Pull Request** with the device model, codec, and the command you ran.
+- Or **send the files by email** to **QDai.Dev08@gmail.com** with:
+  - `good.mp4`: an intact file from the same device and settings
+  - `bad.mp4`: the broken file (if it is large, the first part including the `mdat` start is enough)
+  - Device model, firmware, and the error output of `miss-moov`
+
+Files sent are used only for debugging and adding device support.
+
 
 
 ## Usage
@@ -71,6 +96,7 @@ Extensions follow the reference codec:
 
 Examples:
   miss-moov good.mp4 bad.mp4
+  miss-moov good.mp4 bad.mp4 --2track
   miss-moov good.mp4 bad.mp4 -vid -aud
   miss-moov good.mp4 bad.mp4 -aud --2track
 ```
