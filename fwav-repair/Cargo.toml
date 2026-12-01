@@ -1,16 +1,11 @@
 [package]
 name = "wav-repair"
-version = "1.0.0"
-edition = "2024"
+version.workspace = true
+build = "../build.rs"
+edition = "2021"
 
 
 [build-dependencies]
 winres = "0.1"
 
 
-[profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true

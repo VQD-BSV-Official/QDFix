@@ -1,14 +1,8 @@
 [package]
 name = "mxf-repair"
-version = "1.0.0"
+version.workspace = true
 edition = "2021"
-description = "Repair truncated / damaged MXF files (KLV resync, partition fix, footer + index rebuild)"
+build = "../build.rs"
 
 [build-dependencies]
 winres = "0.1"
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-strip = true
