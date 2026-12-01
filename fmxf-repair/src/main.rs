@@ -555,9 +555,7 @@ fn default_out(inp: &Path) -> PathBuf {
 fn run() -> Res<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("mxf-repair {}", env!("CARGO_PKG_VERSION"));
-        println!("Usage: mxf-repair <bad.mxf> [out]");
-        println!("  out  defaults to <bad>_R.mxf (next to the input file)");
+        println!("mxf-repair <bad.mxf> [out]");
         return Ok(());
     }
     let inp = PathBuf::from(&args[0]);

@@ -22,7 +22,7 @@ pub fn error(msg: &str) {
 }
 
 pub fn usage() {
-    eprintln!("miss-moov - recover MP4 with missing moov using a reference file\n");
+    eprintln!("miss-moov - <QDai.Dev08@gmail.com>\n");
     eprintln!("Usage: miss-moov <good.mp4> <bad.mp4> [-vid] [-aud] [--2track]\n");
     eprintln!("  good.mp4  intact file, same device/settings");
     eprintln!("  bad.mp4   broken file (no moov / truncated)\n");

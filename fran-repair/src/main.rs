@@ -981,10 +981,7 @@ fn write_output(
 }
 
 fn usage() {
-    eprintln!("ransom-repair - rebuild MP4 files with a missing/overwritten head but an intact moov");
-    eprintln!();
-    eprintln!("usage: ransom-repair <bad.mp4> [out]");
-    eprintln!("  out   optional output file (or folder). Default: <bad without extension>_R.mp4");
+    eprintln!("ransom-repair <bad.mp4> [out]");
 }
 
 fn main() {
