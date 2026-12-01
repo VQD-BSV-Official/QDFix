@@ -26,27 +26,40 @@
 
 ## Project Structure
 
-```text
-miss-moov/
-├── Cargo.toml
-└── src/
-    ├── main.rs        # Entry point, arguments (-vid, -aud, --2track), runs the steps
-    ├── log.rs         # Logging, usage menu and error handling (English)
-    ├── util.rs        # Byte helpers, Src (file reading)
-    ├── extract.rs     # Raw stream output: .h264/.h265/.m4v, .aac/.mp3/.amr/.awb/.pcm
-    ├── mp4/
-    │   ├── mod.rs
-    │   ├── boxes.rs       # MP4 box parser
-    │   └── reference.rs   # Reference file analysis
-    ├── scan/
-    │   ├── mod.rs         # Sample/chunk scanning
-    │   ├── locate.rs      # Locate mdat
-    │   ├── video.rs       # H.264 (AVC), H.265 (HEVC), MP4V (3GP)
-    │   └── audio.rs       # CBR/VBR, auxiliary tracks
-    └── build/
-        ├── mod.rs
-        ├── moov.rs        # Build stbl/moov
-        └── output.rs      # Layout selection and file writing
+```
+QDFix-Media/
+├── Cargo.toml, build.rs          # Workspace config, Shared build script
+├── README.md, LICENSE, SHA256.md  # Release checksums
+├── _analyze.py
+├── .gitignore
+│
+├── codec/
+├── fdat-repair/        # DAT Repair
+├── fmxf-repair/        # MXf Repair
+├── fran-repair/        # Ransomware Repair (have atom `moov`)
+├── frsv-repair/        # RSV Repair
+├── fwav-repair/        # WAV Repair
+│
+└── miss-moov/
+    ├── Cargo.toml
+    └── src/
+        ├── main.rs        # Entry point, arguments (-vid, -aud, --2track), runs the steps
+        ├── log.rs         # Logging, usage menu and error handling (English)
+        ├── util.rs        # Byte helpers, Src (file reading)
+        ├── extract.rs     # Raw stream output: .h264/.h265/.m4v, .aac/.mp3/.amr/.awb/.pcm
+        ├── mp4/
+        │   ├── mod.rs
+        │   ├── boxes.rs       # MP4 box parser
+        │   └── reference.rs   # Reference file analysis
+        ├── scan/
+        │   ├── mod.rs         # Sample/chunk scanning
+        │   ├── locate.rs      # Locate mdat
+        │   ├── video.rs       # H.264 (AVC), H.265 (HEVC), MP4V (3GP)
+        │   └── audio.rs       # CBR/VBR, auxiliary tracks
+        └── build/
+            ├── mod.rs
+            ├── moov.rs        # Build stbl/moov
+            └── output.rs      # Layout selection and file writing
 ```
 
 
@@ -65,6 +78,20 @@ miss-moov/
 
 
 ## Usage
+```text
+<tool> - <short description of what it repairs>
+Usage: <tool> <good_file> <bad_file> [output]
+
+  bad_file  damaged file to repair
+  output    repaired file (optional, default: <bad_file>_R.<ext>)
+
+Examples:
+  <tool> bad.<ext>
+  <tool> good.<ext> bad.<ext> fixed.<ext>
+```
+
+
+
 ```text
 miss-moov - recover MP4 with missing moov using a reference file
 Usage: miss-moov <good.mp4> <bad.mp4> [-vid] [-aud] [--2track]
