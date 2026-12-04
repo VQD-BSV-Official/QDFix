@@ -26,7 +26,7 @@
 
 ## Project Structure
 <p align="center">
-  <img src="./logo/QDFix-logo-text-dark-no.png" width="79">
+  <img src="./logo/QDFix2-No.png" width="79">
 </p>
 
 ```
