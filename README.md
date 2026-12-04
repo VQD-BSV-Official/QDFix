@@ -31,14 +31,16 @@
 
 ```
 QDFix-Media/
-├── Cargo.toml, build.rs          # Workspace config, Shared build script
-├── README.md, LICENSE, SHA256.md  # Release checksums
+│
+├── build.rs                   # Build script
+├── Cargo.lock, Cargo.toml     # Dependencies and configuration
+├── LICENSE, README.md         # License and documentation, checksums
 ├── _analyze.py
 ├── .gitignore
 │
 ├── codec/
 ├── fdat-repair/        # DAT Repair
-├── fmxf-repair/        # MXf Repair
+├── fmxf-repair/        # MXF Repair
 ├── fran-repair/        # Ransomware Repair (have atom `moov`)
 ├── frsv-repair/        # RSV Repair
 ├── fwav-repair/        # WAV Repair
