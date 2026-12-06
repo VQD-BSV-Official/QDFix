@@ -10,8 +10,8 @@
 ***If this project helps you, consider donating:***
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/e44b917f-01d5-4df4-af07-17703e9b553f" alt="BIDV QR" width="200">
-  <img src="https://github.com/user-attachments/assets/4dbc8764-1209-4233-87db-5cf78c9e8cf7" alt="PayPal Image" width="230"/> <br><br>
+  <img src="https://vietqr.app/img?acc=0855169179&bank=MBBank&des=UngHoCode&holder=VU+QUANG+DAI&showinfo=true" alt="Viet QR" width="200">
+  <img src="https://github.com/user-attachments/assets/4dbc8764-1209-4233-87db-5cf78c9e8cf7" alt="PayPal Image" width="270"/> <br><br>
 
   <a href="https://www.paypal.com/paypalme/QDaiDev08">
     <img src="https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="PayPal">
