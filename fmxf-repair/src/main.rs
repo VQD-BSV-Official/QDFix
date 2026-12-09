@@ -1,6 +1,11 @@
-//! mxf-repair <bad.mxf> [out]
+//! mxf-repair <good.mxf> <bad.mxf> [out]
+//!
+//! `good.mxf` is an intact file from the same source/settings. It supplies what the
+//! bad file cannot: header partition + metadata (when destroyed or empty), edit rate,
+//! and the edit-unit layout (element count / first element key).
 //!
 //! Repairs the *structure* of a damaged / unfinished MXF file (SMPTE 377M):
+//!   0. grafts the header partition + metadata from the good file if the bad one lost it
 //!   1. walks the KLV stream and re-synchronises after corrupted areas
 //!   2. replaces unreadable areas with KLV Fill (so every offset stays valid)
 //!   3. trims an unfinished tail (power loss / crash while recording)
@@ -205,6 +210,7 @@ fn scan(f: &mut File, flen: u64) -> Scan {
 
 // ───────────────────────────── Partition packs ─────────────────────────────
 
+#[derive(Clone)]
 struct Part {
     klv: Klv,
     status: u8,
@@ -254,8 +260,8 @@ fn read_part(f: &mut File, k: &Klv) -> Option<Part> {
 
 // ───────────────────────────── Header metadata ─────────────────────────────
 
-/// Returns (edit rate, file offsets of unknown/zero 8-byte Duration fields).
-fn scan_meta(f: &mut File, region: &[Klv]) -> Res<(Option<(i32, i32)>, Vec<u64>)> {
+/// Returns (edit rate, (file offset, value) of every 8-byte Duration field).
+fn scan_meta(f: &mut File, region: &[Klv]) -> Res<(Option<(i32, i32)>, Vec<(u64, i64)>)> {
     let mut rate = None;
     let mut zero = Vec::new();
     for k in region.iter().filter(|k| k.kind == Kind::Meta) {
@@ -285,10 +291,7 @@ fn scan_meta(f: &mut File, region: &[Klv]) -> Res<(Option<(i32, i32)>, Vec<u64>)
                     }
                     // StructuralComponent::Duration, FileDescriptor::ContainerDuration
                     0x0202 | 0x4406 => {
-                        let d = i64::from_be_bytes(v[p..p + 8].try_into().unwrap());
-                        if d <= 0 {
-                            zero.push(k.val() + p as u64);
-                        }
+                        zero.push((k.val() + p as u64, i64::from_be_bytes(v[p..p + 8].try_into().unwrap())));
                     }
                     _ => {}
                 }
@@ -297,6 +300,65 @@ fn scan_meta(f: &mut File, region: &[Klv]) -> Res<(Option<(i32, i32)>, Vec<u64>)
         }
     }
     Ok((rate, zero))
+}
+
+// ───────────────────────────── Reference (good) file ─────────────────────────────
+
+struct Refr {
+    part: Part,
+    /// header partition pack + primer + header metadata + fill, verbatim
+    img: Vec<u8>,
+    pack_len: usize,
+    run_in: u64,
+    rate: Option<(i32, i32)>,
+    /// (offset inside `img`, value) of Duration fields
+    durs: Vec<(u64, i64)>,
+    fk: [u8; 16],
+    elems: u32,
+}
+
+/// Reads only the head of the good file: header + the first edit unit.
+fn load_ref(path: &Path) -> Res<Refr> {
+    let mut f = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let flen = f.metadata()?.len();
+    let mut pos = if parse_klv(&mut f, 0, flen).is_some() {
+        0
+    } else {
+        resync(&mut f, 1, flen).ok_or("good file: no KLV found")?
+    };
+    let (mut ks, mut fk, mut starts) = (Vec::new(), None, 0);
+    while let Some(k) = parse_klv(&mut f, pos, flen) {
+        if k.kind == Kind::Content && *fk.get_or_insert(k.key) == k.key {
+            starts += 1;
+            if starts == 2 {
+                break;
+            }
+        }
+        ks.push(k);
+        pos = k.end();
+    }
+    let hp = *ks.first().filter(|k| k.kind == Kind::Header).ok_or("good file: header partition not found")?;
+    let fk = fk.ok_or("good file: no essence found")?;
+    let hreg: Vec<Klv> = ks[1..]
+        .iter()
+        .take_while(|k| matches!(k.kind, Kind::Primer | Kind::Meta | Kind::Fill))
+        .copied()
+        .collect();
+    let end = hreg.last().map_or(hp.end(), |k| k.end());
+    let mut img = vec![0u8; (end - hp.off) as usize];
+    f.seek(SeekFrom::Start(hp.off))?;
+    f.read_exact(&mut img)?;
+    let (rate, durs) = scan_meta(&mut f, &hreg)?;
+    Ok(Refr {
+        part: read_part(&mut f, &hp).ok_or("good file: header partition pack is unreadable")?,
+        pack_len: (hp.hdr + hp.len) as usize,
+        run_in: hp.off,
+        elems: ks.iter().filter(|k| k.kind == Kind::Content).count() as u32,
+        durs: durs.into_iter().map(|(o, d)| (o - hp.off, d)).collect(),
+        img,
+        rate,
+        fk,
+    })
 }
 
 // ───────────────────────────── Index table ─────────────────────────────
@@ -554,73 +616,84 @@ fn default_out(inp: &Path) -> PathBuf {
 
 fn run() -> Res<()> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("mxf-repair <bad.mxf> [out]");
+    if args.len() < 2 || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("mxf-repair <good.mxf> <bad.mxf> [out]");
         return Ok(());
     }
-    let inp = PathBuf::from(&args[0]);
-    let out = args.get(1).map(PathBuf::from).unwrap_or_else(|| default_out(&inp));
-    if out == inp {
-        return Err("output must differ from input".into());
+    let good = PathBuf::from(&args[0]);
+    let inp = PathBuf::from(&args[1]);
+    let out = args.get(2).map(PathBuf::from).unwrap_or_else(|| default_out(&inp));
+    if out == inp || out == good {
+        return Err("output must differ from both inputs".into());
     }
     let t0 = Instant::now();
     let mut f = File::open(&inp).map_err(|e| format!("cannot open {}: {e}", inp.display()))?;
     let flen = f.metadata()?.len();
 
     println!("mxf-repair {}", env!("CARGO_PKG_VERSION"));
-    println!("  Input   {}  ({})", inp.display(), size(flen));
+    println!("  Good    {}", good.display());
+    println!("  Bad     {}  ({})", inp.display(), size(flen));
     println!("  Output  {}\n", out.display());
 
     // ── 1. scan ────────────────────────────────────────────────────────
     println!("[1/3] Scanning KLV structure");
+    let rf = load_ref(&good)?;
+    kv("Good", format!("{} per edit unit, header {}", plural(rf.elems as usize, "element", "elements"), size(rf.img.len() as u64)));
     let Scan { klvs, gaps, run_in, tail } = scan(&mut f, flen);
     if klvs.is_empty() {
         return Err("no valid KLV packets found (not an MXF file, or header destroyed)".into());
     }
-    if klvs[0].kind != Kind::Header {
-        return Err("header partition pack is missing - cannot repair without it".into());
-    }
-    let base = klvs[0].off; // partition offsets are relative to the header partition (run-in excluded)
+    let has_hdr = klvs[0].kind == Kind::Header;
+    let h0 = has_hdr as usize;
 
-    let parts: Vec<Part> = klvs
+    let mut parts: Vec<Part> = klvs
         .iter()
         .filter(|k| matches!(k.kind, Kind::Header | Kind::Body | Kind::Footer))
         .filter_map(|k| read_part(&mut f, k))
         .collect();
-    if parts.is_empty() || parts[0].klv.kind != Kind::Header {
-        return Err("header partition pack is unreadable".into());
-    }
-    let footer_off = parts.iter().find(|p| p.klv.kind == Kind::Footer).map(|p| p.klv.off);
-    let complete = footer_off.is_some();
-    let count = |k: Kind| parts.iter().filter(|p| p.klv.kind == k).count();
-
     // header metadata region = KLVs right after the header pack
-    let hreg: Vec<Klv> = klvs[1..]
+    let hreg: Vec<Klv> = klvs[h0..]
         .iter()
         .take_while(|k| matches!(k.kind, Kind::Primer | Kind::Meta | Kind::Fill))
         .copied()
         .collect();
+    // header partition lost / unreadable / metadata empty -> take it from the good file
+    let graft = if parts.first().map_or(true, |p| p.klv.kind != Kind::Header) || !hreg.iter().any(|k| k.kind == Kind::Meta) {
+        let rs = if has_hdr { klvs[0].off } else { rf.run_in };
+        let re = klvs.get(h0 + hreg.len()).map_or(flen, |k| k.off);
+        let (need, room) = (rf.img.len() as u64, re.saturating_sub(rs));
+        if need > room || (room > need && room - need < 17) {
+            return Err(format!("good file's header ({}) does not fit the damaged area ({})", size(need), size(room)).into());
+        }
+        parts.retain(|p| p.klv.kind != Kind::Header);
+        let mut p = rf.part.clone();
+        p.klv.off = rs;
+        parts.insert(0, p);
+        Some((rs, re))
+    } else {
+        None
+    };
+    let base = graft.map_or(klvs[0].off, |g| g.0); // partition offsets are relative to the header partition (run-in excluded)
+    let footer_off = parts.iter().find(|p| p.klv.kind == Kind::Footer).map(|p| p.klv.off);
+    let complete = footer_off.is_some();
+    let count = |k: Kind| parts.iter().filter(|p| p.klv.kind == k).count();
+
     let pack_end = klvs[0].end();
     let hdr_end = hreg.last().map_or(pack_end, |k| k.end());
 
     // edit units: a new unit starts whenever the first element key repeats
     let mut units: Vec<(u64, u32)> = Vec::new();
-    let mut first_key: Option<[u8; 16]> = None;
     let mut n_elems = 0u64;
     for k in klvs.iter().filter(|k| k.kind == Kind::Content) {
         n_elems += 1;
-        match first_key {
-            None => {
-                first_key = Some(k.key);
-                units.push((k.off, 1));
-            }
-            Some(fk) if k.key == fk => units.push((k.off, 1)),
-            Some(_) => {
-                if let Some(u) = units.last_mut() {
-                    u.1 += 1;
-                }
-            }
+        if k.key == rf.fk {
+            units.push((k.off, 1));
+        } else if let Some(u) = units.last_mut() {
+            u.1 += 1;
         }
+    }
+    if n_elems > 0 && units.is_empty() {
+        return Err("essence does not match the good file (different element keys)".into());
     }
     let deltas: Vec<u32> = if units.len() >= 2 {
         klvs.iter()
@@ -631,7 +704,20 @@ fn run() -> Res<()> {
         Vec::new()
     };
 
-    let (rate, zero_durs) = scan_meta(&mut f, &hreg)?;
+    let (rate, zero_durs): (_, Vec<u64>) = match graft {
+        // good file's total duration fields -> to be rewritten with this file's frame count
+        Some((rs, _)) => {
+            let m = rf.durs.iter().map(|d| d.1).max().unwrap_or(0);
+            (rf.rate, rf.durs.iter().filter(|d| d.1 == m).map(|d| rs + d.0).collect())
+        }
+        None => {
+            let (r, d) = scan_meta(&mut f, &hreg)?;
+            if r.is_some() && rf.rate.is_some() && r != rf.rate {
+                return Err("good and bad files have different frame rates".into());
+            }
+            (r.or(rf.rate), d.into_iter().filter(|d| d.1 <= 0).map(|d| d.0).collect())
+        }
+    };
     let (rate_v, rate_found) = match rate {
         Some(r) => (r, true),
         None => ((25, 1), false),
@@ -646,7 +732,7 @@ fn run() -> Res<()> {
         "Frame rate",
         format!("{}/{} fps{}", rate_v.0, rate_v.1, if rate_found { "" } else { " (not found in header, assumed)" }),
     );
-    if run_in > 0 {
+    if has_hdr && run_in > 0 {
         kv("Run-in", format!("{} (kept)", size(run_in)));
     }
     if gaps.is_empty() && tail == 0 {
@@ -678,12 +764,11 @@ fn run() -> Res<()> {
         kv("Mode", "PATCH (footer present, fixing damaged areas only)");
     } else {
         kv("Mode", "REBUILD (no footer partition - recording was cut short)");
-        let ref_elems = units.first().map(|u| u.1).unwrap_or(0);
-        if units.len() >= 2 && units.last().unwrap().1 < ref_elems {
+        if units.len() >= 2 && units.last().unwrap().1 < rf.elems {
             partial = true;
             let (start, got) = units.pop().unwrap();
             cut = start;
-            kv("Tail", format!("last edit unit incomplete ({}/{} elements), trimmed @ {:#x}", got, ref_elems, cut));
+            kv("Tail", format!("last edit unit incomplete ({}/{} elements), trimmed @ {:#x}", got, rf.elems, cut));
         } else {
             let lc = klvs
                 .iter()
@@ -702,7 +787,7 @@ fn run() -> Res<()> {
 
     let mut edits: Vec<Edit> = Vec::new();
     let mut n_fill = 0usize;
-    for g in gaps.iter().filter(|g| g.1 <= cut) {
+    for g in gaps.iter().filter(|g| g.1 <= cut && graft.map_or(true, |r| g.1 <= r.0 || g.0 >= r.1)) {
         edits.push(Edit { start: g.0, end: g.1, act: Act::Fill });
         n_fill += 1;
     }
@@ -732,7 +817,7 @@ fn run() -> Res<()> {
     }
 
     let mut n_dur = 0usize;
-    if !complete && !units.is_empty() {
+    if (!complete || graft.is_some()) && !units.is_empty() {
         for &o in zero_durs.iter().filter(|&&o| o < cut) {
             edits.push(put_edit(o, (units.len() as i64).to_be_bytes().to_vec()));
             n_dur += 1;
@@ -740,6 +825,25 @@ fn run() -> Res<()> {
         if n_dur > 0 {
             kv("Durations", format!("{} fields set to {} frames", n_dur, num(units.len() as u64)));
         }
+    }
+    let mut meta_img = Vec::new();
+    if let Some((rs, re)) = graft {
+        let mut img = rf.img.clone();
+        let end = rs + img.len() as u64;
+        // patches that fall inside the grafted header go straight into the image
+        edits.retain(|e| match &e.act {
+            Act::Put(d) if e.start >= rs && e.end <= end => {
+                img[(e.start - rs) as usize..][..d.len()].copy_from_slice(d);
+                false
+            }
+            _ => true,
+        });
+        meta_img = img[rf.pack_len..].to_vec();
+        edits.push(Edit { start: rs, end, act: Act::Put(img) });
+        if re > end {
+            edits.push(Edit { start: end, end: re, act: Act::Fill });
+        }
+        kv("Header", format!("{} taken from good file @ {:#x}", size(end - rs), rs));
     }
     edits.sort_by_key(|e| e.start);
 
@@ -752,8 +856,13 @@ fn run() -> Res<()> {
     // footer + index + RIP (rebuild mode only)
     let mut footer_block: Vec<u8> = Vec::new();
     if !complete {
-        let mut meta = Vec::new();
-        copy_range(&mut f, &mut meta, pack_end, hdr_end, &edits, &mut |_| {})?;
+        let meta = if graft.is_some() {
+            meta_img
+        } else {
+            let mut m = Vec::new();
+            copy_range(&mut f, &mut m, pack_end, hdr_end, &edits, &mut |_| {})?;
+            m
+        };
 
         let has_index = klvs.iter().any(|k| k.kind == Kind::Index && k.off < cut);
         let mut index = Vec::new();
