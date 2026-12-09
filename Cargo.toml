@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["fdat-repair", "fmxf-repair", "fran-repair", "frsv-repair", "fwav-repair", "miss-moov"]
+members = ["fdat-repair", "fmxf-repair", "fran-repair", "frsv-repair", "fwav-repair", "miss-moov", "UI"]
 
 [workspace.package]
 version = "1.0.3"

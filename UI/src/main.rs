@@ -56,8 +56,8 @@ fn pump(r: impl Read, tx: &Sender<Msg>, ctx: &egui::Context) {
 }
 
 fn label(ui: &mut egui::Ui, text: &str) {
-    ui.allocate_ui_with_layout(egui::vec2(100.0, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.set_min_width(100.0);
+    ui.allocate_ui_with_layout(egui::vec2(130.0, 36.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(130.0);
         ui.label(text);
     });
 }
@@ -66,14 +66,37 @@ fn file_row(ui: &mut egui::Ui, title: &str, ext: &[&str], path: &mut Option<Path
     ui.horizontal(|ui| {
         label(ui, title);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_sized([76.0, 28.0], egui::Button::new("Browse…")).clicked() {
+            if ui.add_sized([100.0, 36.0], egui::Button::new("Browse…")).clicked() {
                 let picked = rfd::FileDialog::new().add_filter("Supported", ext).add_filter("All files", &["*"]).pick_file();
                 if picked.is_some() { *path = picked; }
             }
             let text = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-            ui.add_sized([ui.available_width(), 28.0], egui::TextEdit::singleline(&mut text.as_str()).hint_text("No file selected"));
+            let mut shown = text.as_str();
+            let edit = egui::TextEdit::singleline(&mut shown)
+                .hint_text("No file selected")
+                .margin(egui::Margin::symmetric(10.0, 4.0))
+                .vertical_align(egui::Align::Center);
+            ui.add_sized([ui.available_width(), 36.0], edit);
         });
     });
+}
+
+/// Thanh tiến trình mảnh 8px, canh giữa theo chiều cao nút.
+fn progress(ui: &mut egui::Ui, running: bool, result: Option<bool>) {
+    let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::hover());
+    let track = egui::Rect::from_center_size(area.center(), egui::vec2(area.width(), 8.0));
+    ui.painter().rect_filled(track, 4.0, Color32::from_rgb(0xdd, 0xe2, 0xea));
+    if running {
+        // đoạn màu chạy qua lại trong lúc đang xử lý
+        let width = track.width() * 0.3;
+        let phase = (ui.input(|i| i.time) * 2.0).sin() as f32 * 0.5 + 0.5;
+        let min = track.min + egui::vec2((track.width() - width) * phase, 0.0);
+        ui.painter().rect_filled(egui::Rect::from_min_size(min, egui::vec2(width, 8.0)), 4.0, BLUE);
+        ui.ctx().request_repaint();
+    } else if let Some(ok) = result {
+        let color = if ok { BLUE } else { Color32::from_rgb(0xc0, 0x39, 0x2b) };
+        ui.painter().rect_filled(track, 4.0, color);
+    }
 }
 
 impl App {
@@ -139,25 +162,27 @@ impl eframe::App for App {
             }
         }
         let running = self.rx.is_some();
-        let frame = egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(12.0));
+        let frame = egui::Frame::none().fill(BG);
+        let bottom = frame.inner_margin(egui::Margin { left: 16.0, right: 16.0, top: 10.0, bottom: 16.0 });
+        let center = frame.inner_margin(egui::Margin { left: 16.0, right: 16.0, top: 16.0, bottom: 0.0 });
 
-        egui::TopBottomPanel::bottom("actions").frame(frame).show_separator_line(false).show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("actions").frame(bottom).show_separator_line(false).show(ctx, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = egui::Button::new(RichText::new("Repair").color(Color32::WHITE).strong()).fill(BLUE);
-                let clicked = ui.add_enabled_ui(self.ready(), |ui| ui.add_sized([76.0, 28.0], button).clicked()).inner;
+                let clicked = ui.add_enabled_ui(self.ready(), |ui| ui.add_sized([100.0, 36.0], button).clicked()).inner;
                 if clicked { self.start(ctx); }
-                let (value, text) = match self.result {
-                    _ if running => (1.0, "Working…"),
-                    Some(true) => (1.0, "Done"),
-                    Some(false) => (1.0, "Failed"),
-                    None => (0.0, ""),
+                let text = match self.result {
+                    _ if running => "Working…",
+                    Some(true) => "Done",
+                    Some(false) => "Failed",
+                    None => "",
                 };
-                let color = if self.result == Some(false) { Color32::from_rgb(0xc0, 0x39, 0x2b) } else { BLUE };
-                ui.add(egui::ProgressBar::new(value).fill(color).text(text).animate(running).desired_width(ui.available_width()));
+                if !text.is_empty() { ui.label(text); }
+                progress(ui, running, self.result);
             });
         });
 
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(center).show(ctx, |ui| {
             ui.add_enabled_ui(!running, |ui| {
                 ui.horizontal(|ui| {
                     label(ui, "Repair type");
@@ -209,6 +234,16 @@ fn setup_style(ctx: &egui::Context) {
     v.selection.bg_fill = Color32::from_rgb(0xcf, 0xe0, 0xfb);
     ctx.set_visuals(v);
 
+    ctx.style_mut(|s| {
+        use egui::{FontFamily::{Monospace, Proportional}, FontId, TextStyle};
+        s.text_styles.insert(TextStyle::Body, FontId::new(16.0, Proportional));
+        s.text_styles.insert(TextStyle::Button, FontId::new(16.0, Proportional));
+        s.text_styles.insert(TextStyle::Monospace, FontId::new(14.0, Monospace));
+        s.spacing.interact_size.y = 36.0;
+        s.spacing.item_spacing = egui::vec2(8.0, 10.0);
+        s.spacing.icon_width = 18.0;
+    });
+
     // Segoe UI để hiển thị đúng tên file tiếng Việt
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
         let mut fonts = egui::FontDefinitions::default();
@@ -221,10 +256,10 @@ fn setup_style(ctx: &egui::Context) {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([540.0, 340.0]).with_min_inner_size([520.0, 300.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([720.0, 660.0]).with_min_inner_size([680.0, 440.0]),
         ..Default::default()
     };
-    eframe::run_native("Repair Toolbox", options, Box::new(|cc| {
+    eframe::run_native("QDFix", options, Box::new(|cc| {
         setup_style(&cc.egui_ctx);
         Ok(Box::new(App::default()))
     }))
