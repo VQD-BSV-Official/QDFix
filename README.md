@@ -26,45 +26,53 @@
 
 ## Project Structure
 <p align="center">
-  <img src="./logo/QDFix2-No.png" width="79">
+  <img src="./assets/QDFix2-No.png" width="79">
 </p>
 
 ```
-QDFix-Media/
+QDFix/
 │
-├── build.rs                   # Build script
-├── Cargo.lock, Cargo.toml     # Dependencies and configuration
-├── LICENSE, README.md         # License and documentation, checksums
-├── _analyze.py
+├── Cargo.toml, Cargo.lock, build.rs
+├── README.md, SHA256.md
+├── LICENSE-MIT.txt, LICENSE-APACHE.txt
+├── NOTICE.txt
 ├── .gitignore
 │
-├── codec/
-├── fdat-repair/        # DAT Repair
-├── fmxf-repair/        # MXF Repair
-├── fran-repair/        # Ransomware Repair (have atom `moov`)
-├── frsv-repair/        # RSV Repair
-├── fwav-repair/        # WAV Repair
+├── assets/                 # Logo
+├── apps/
+│   └── UI/                 # GUI >> QDFix.exe
 │
-└── miss-moov/
-    ├── Cargo.toml
-    └── src/
-        ├── main.rs        # Entry point, arguments (-vid, -aud, --2track), runs the steps
-        ├── log.rs         # Logging, usage menu and error handling (English)
-        ├── util.rs        # Byte helpers, Src (file reading)
-        ├── extract.rs     # Raw stream output: .h264/.h265/.m4v, .aac/.mp3/.amr/.awb/.pcm
-        ├── mp4/
-        │   ├── mod.rs
-        │   ├── boxes.rs       # MP4 box parser
-        │   └── reference.rs   # Reference file analysis
-        ├── scan/
-        │   ├── mod.rs         # Sample/chunk scanning
-        │   ├── locate.rs      # Locate mdat
-        │   ├── video.rs       # H.264 (AVC), H.265 (HEVC), MP4V (3GP)
-        │   └── audio.rs       # CBR/VBR, auxiliary tracks
-        └── build/
-            ├── mod.rs
-            ├── moov.rs        # Build stbl/moov
-            └── output.rs      # Layout selection and file writing
+├── tools/
+│   ├── moov/               # MP4 missing moov >> miss-moov.exe
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   │       ├── main.rs        # Entry point, arguments (-vid, -aud, --2track), runs the steps
+│   │       ├── log.rs         # Logging, usage menu and error handling (English)
+│   │       ├── util.rs        # Byte helpers, Src (file reading)
+│   │       ├── extract.rs     # Raw stream output: .h264/.h265/.m4v, .aac/.mp3/.amr/.awb/.pcm
+│   │       ├── mp4/
+│   │       │   ├── mod.rs
+│   │       │   ├── boxes.rs       # MP4 box parser
+│   │       │   └── reference.rs   # Reference file analysis
+│   │       ├── scan/
+│   │       │   ├── mod.rs         # Sample/chunk scanning
+│   │       │   ├── locate.rs      # Locate mdat
+│   │       │   ├── video.rs       # H.264 (AVC), H.265 (HEVC), MP4V (3GP)
+│   │       │   └── audio.rs       # CBR/VBR, auxiliary tracks
+│   │       └── build/
+│   │           ├── mod.rs
+│   │           ├── moov.rs        # Build stbl/moov
+│   │           └── output.rs      # Layout selection and file writing
+│   │
+│   ├── ransom/             # Ransomware Repair (have atom `moov`) >> ransom-repair.exe
+│   ├── dat/                # DAT Repair >> dat-repair.exe
+│   ├── mxf/                # MXF Repair >> mxf-repair.exe
+│   ├── rsv/                # RSV Repair >> rsv-repair.exe
+│   └── wav/                # WAV Repair >> wav-repair.exe
+│
+└── analyze/
+    ├── analyze.py          # Deep MP4/MOV analyzer
+    └── codec/              # aac.py, h264.py, h265.py
 ```
 
 

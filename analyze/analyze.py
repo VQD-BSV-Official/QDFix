@@ -4,7 +4,7 @@ No ffmpeg, no temp files (read-only mmap).
 Report: box tree -> codec config -> sample-table cross-checks -> per-sample NAL
 structure -> unindexed mdat regions -> warnings (offset + hex).
 
-Usage: python _analyze.py FILE.mp4 [-s] [-x OFFSET[:LEN]]
+Usage: python analyze.py FILE.mp4 [-s] [-x OFFSET[:LEN]]
   -s  list every sample (dts, offset, size, NALs)
   -x  hexdump at offset (0x... allowed)
 Needs the codec/ package (h264.py, h265.py, aac.py).
