@@ -54,48 +54,44 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
 
     let rsrc = Src::open(good)?;
     let bsrc = Src::open(bad)?;
+    log::head(good, bad, bsrc.len);
 
-    log::step(1, &format!("Reference: {}", good));
+    log::step(1, "ANALYZE REFERENCE");
     let ri = analyze_ref(&rsrc)?;
     let cfg = scan::Cfg::from_ref(&ri);
-    log::info(&format!(
-        "video {} | audio {}",
-        if cfg.mp4v {
-            "MPEG-4 Part 2".to_string()
-        } else if cfg.hevc {
-            format!("H.265/HEVC (NAL {}B)", cfg.len_size)
-        } else {
-            format!("H.264 (NAL {}B)", cfg.len_size)
-        },
-        match (&cfg.vb, cfg.asz) {
-            (Some(v), _) => format!("VBR {}-{}B (mode {}B)", v.lo, v.hi, v.mode),
-            (None, a) if a > 0 => format!("CBR {}B", a),
-            _ => "none".to_string(),
-        }
-    ));
+    log::reference(&ri);
 
-    log::step(2, &format!("Locate mdat: {} ({} B)", bad, bsrc.len));
+    log::step(2, if raw { "EXTRACT" } else { "REPAIR" });
     let loc = scan::locate::locate(&bsrc, &cfg)
         .ok_or("no valid mdat found (other device/config, or encrypted?)")?;
-    log::info(&format!("data @{} | mdat hdr {}B", loc.data_start, loc.hdr));
-
-    log::step(3, "Scan samples");
     let mut sc = scan::scan(&bsrc, &cfg, loc.data_start, loc.end, 0);
-    if sc.vs.is_empty() {
-        return Err("no video frames recovered".into());
-    }
     let nv = sc.vs.len() as u64;
     let na = sc.audio_n;
-    let data_len = sc.last_good - loc.data_start;
-    log::info(&format!("video {} | audio {} | valid {} B", nv, na, data_len));
-    if raw {
-        return extract::run_raw(&bsrc, &ri, &cfg, &sc, good, bad, o.vid, o.aud, two);
+    let mut rec = log::Rec {
+        len: bsrc.len,
+        good: sc.last_good,
+        nv,
+        keys: sc.vs.iter().filter(|x| x.2).count() as u64,
+        vid: 0.0,
+        aud: vec![(na, 0.0)],
+        has_aud: ri.soun.is_some(),
+        unit: if cfg.mp4v { "VOP" } else { "NAL" },
+    };
+    if nv == 0 {
+        rec.good = 0;
+        log::summary(&rec);
+        return Err("no output file created".into());
     }
+    let (vdurs, vmd) = durs_rle(nv, &ri.vide);
+    rec.vid = log::secs(vmd, ri.vide.media_ts);
+    if raw {
+        return extract::run_raw(&bsrc, &ri, &cfg, &sc, good, bad, o.vid, o.aud, two, &mut rec);
+    }
+    let data_len = sc.last_good - loc.data_start;
     if loc.hdr == 8 && data_len + 8 > u32::MAX as u64 {
         return Err("mdat > 4GB but original header is 8B".into());
     }
 
-    let (vdurs, vmd) = durs_rle(nv, &ri.vide);
     let vt = NewTrack {
         n: nv,
         sizes: sc.vs.iter().map(|x| x.1).collect(),
@@ -111,7 +107,6 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
         if two {
             let rt2 = ri.soun2.as_ref().ok_or("--2track: reference has no second audio track")?;
             let (fa, fb) = extract::split_two(&runs, rt, rt2);
-            log::info(&format!("2 audio tracks: {} + {} frames", fa.len(), fb.len()));
             ats.push(mk_audio(&fa, rt));
             ats.push(mk_audio(&fb, rt2));
         } else {
@@ -125,30 +120,27 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
                 durs: d,
                 media_dur: md,
             });
-            if ri.soun2.is_some() {
-                log::info("note: reference has 2 audio tracks; add --2track if the audio comes out 2x too long");
-            }
         }
     } else if two {
         return Err("--2track: no audio recovered".into());
     }
+    rec.aud = ats
+        .iter()
+        .zip([ri.soun.as_ref(), ri.soun2.as_ref()])
+        .filter_map(|(a, rt)| Some((a.n, log::secs(a.media_dur, rt?.media_ts))))
+        .collect();
 
-    log::step(4, "Build moov");
+    log::summary(&rec);
+    if !two && !ats.is_empty() && ri.soun2.is_some() {
+        log::note("reference has 2 audio tracks; add --2track if the audio comes out 2x too long");
+    }
     let atr: Vec<&NewTrack> = ats.iter().collect();
     let plan = output::plan(&ri, &vt, &atr, &loc, data_len)?;
+    log::row("Build", &plan.layout.label(plan.shift));
+    log::warnings(&rec);
 
-    log::step(5, &format!("Write: {}", out));
-    log::info(&format!("layout: {}", plan.layout.label(plan.shift)));
     output::write(&bsrc, &out, &loc, &plan, data_len)?;
-
-    let mut summary = format!("Done. video {}", log::fmt_time(vt.media_dur, ri.vide.media_ts));
-    for (i, a) in ats.iter().enumerate() {
-        let rt = if i == 0 { ri.soun.as_ref() } else { ri.soun2.as_ref() };
-        if let Some(rt) = rt {
-            summary.push_str(&format!(" | audio{} {}", i + 1, log::fmt_time(a.media_dur, rt.media_ts)));
-        }
-    }
-    log::done(&summary, &out);
+    log::saved(&out, rec.dur());
     Ok(())
 }
 

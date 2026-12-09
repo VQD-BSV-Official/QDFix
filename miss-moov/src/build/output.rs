@@ -5,7 +5,6 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use super::moov::{build_moov, NewTrack};
-use crate::log;
 use crate::mp4::reference::RefInfo;
 use crate::scan::locate::Loc;
 use crate::util::{p32, p64, Res, Src};

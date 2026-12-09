@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+use crate::build::moov::durs_rle;
 use crate::log;
 use crate::mp4::reference::{RefInfo, RefTrack};
 use crate::scan::{audio_runs, Cfg, Scan};
@@ -66,7 +67,7 @@ pub fn split_two(runs: &[Frames], rt: &RefTrack, rt2: &RefTrack) -> (Frames, Fra
         && (r1 > r2) != (std_of(&fa) > std_of(&fb))
     {
         std::mem::swap(&mut fa, &mut fb);
-        log::info("2 tracks: halves swapped to match reference");
+        log::note("2 tracks: halves swapped to match reference");
     }
     (fa, fb)
 }
@@ -87,7 +88,7 @@ fn desc_len(d: &[u8], p: &mut usize) -> Option<usize> {
 }
 
 /// esds: (objectTypeIndication, DecoderSpecificInfo).
-fn esds_info(stsd: &[u8]) -> Option<(u8, Vec<u8>)> {
+pub fn esds_info(stsd: &[u8]) -> Option<(u8, Vec<u8>)> {
     let i = stsd.windows(4).position(|w| w == b"esds")?;
     let d = stsd.get(i + 8..)?; // bỏ tên box + version/flags
     let mut p = 0usize;
@@ -134,7 +135,7 @@ fn take_lp(c: &[u8], p: &mut usize) -> Option<Vec<u8>> {
 }
 
 /// SPS/PPS (H.264) hoặc VPS/SPS/PPS (H.265) từ avcC/hvcC.
-fn param_sets(stsd: &[u8], hevc: bool) -> Vec<Vec<u8>> {
+pub fn param_sets(stsd: &[u8], hevc: bool) -> Vec<Vec<u8>> {
     let tag: &[u8] = if hevc { b"hvcC" } else { b"avcC" };
     let mut out = Vec::new();
     let Some(i) = stsd.windows(4).position(|w| w == tag) else { return out };
@@ -283,10 +284,10 @@ pub fn video(src: &Src, ri: &RefInfo, sc: &Scan, good: &str, bad: &str) -> Res<S
     }
     w.flush().map_err(we)?;
 
-    log::info(&format!("video: {} frames -> {}", sc.vs.len(), path));
+    log::saved(&path, 0.0);
     if rt.dur > 0 {
         let fps = rt.count as f64 * rt.media_ts as f64 / rt.dur as f64;
-        log::info(&format!("fps {:.3} | ffmpeg -framerate {:.3} -i \"{}\" -c copy out.mp4", fps, fps, path));
+        log::note(&format!("fps {:.3} | ffmpeg -framerate {:.3} -i \"{}\" -c copy out.mp4", fps, fps, path));
     }
     Ok(path)
 }
@@ -299,7 +300,7 @@ enum Kind {
     Amr(&'static [u8]),
 }
 
-fn u16_at(b: &[u8], o: usize) -> Option<u32> {
+pub fn u16_at(b: &[u8], o: usize) -> Option<u32> {
     b.get(o..o + 2).map(|x| ((x[0] as u32) << 8) | x[1] as u32)
 }
 
@@ -365,9 +366,9 @@ pub fn audio(src: &Src, frames: &[(u64, u32)], rt: &RefTrack, good: &str, bad: &
     }
     w.flush().map_err(we)?;
 
-    log::info(&format!("audio{}: {} frames -> {}", idx.map_or(String::new(), |i| format!(" {}", i)), frames.len(), path));
+    log::saved(&path, 0.0);
     if pcm {
-        log::info(&pcm_info(rt));
+        log::note(&pcm_info(rt));
     }
     Ok(path)
 }
@@ -384,11 +385,11 @@ pub fn run_raw(
     vid: bool,
     aud: bool,
     two: bool,
+    rec: &mut log::Rec,
 ) -> Res<()> {
-    log::step(4, "Write raw streams");
-
     // Kiểm tra audio trước để lỗi thì chưa ghi gì.
     let mut jobs: Vec<(Frames, &RefTrack, Option<usize>)> = Vec::new();
+    let mut hint = false;
     if aud {
         let rt = ri.soun.as_ref().ok_or("reference has no audio track")?;
         if sc.audio_n == 0 {
@@ -398,25 +399,32 @@ pub fn run_raw(
         if two {
             let rt2 = ri.soun2.as_ref().ok_or("--2track: reference has no second audio track")?;
             let (fa, fb) = split_two(&runs, rt, rt2);
-            log::info(&format!("2 audio tracks: {} + {} frames", fa.len(), fb.len()));
             jobs.push((fa, rt, Some(1)));
             jobs.push((fb, rt2, Some(2)));
         } else {
-            let all: Frames = runs.into_iter().flatten().collect();
-            jobs.push((all, rt, None));
-            if ri.soun2.is_some() {
-                log::info("note: reference has 2 audio tracks; add --2track if the audio comes out 2x too long");
-            }
+            jobs.push((runs.into_iter().flatten().collect(), rt, None));
+            hint = ri.soun2.is_some();
         }
     }
 
-    let mut files: Vec<String> = Vec::new();
+    rec.aud = if jobs.is_empty() {
+        vec![(sc.audio_n, 0.0)]
+    } else {
+        jobs.iter()
+            .map(|(f, rt, _)| (f.len() as u64, log::secs(durs_rle(f.len() as u64, rt).1, rt.media_ts)))
+            .collect()
+    };
+    log::summary(rec);
+    if hint {
+        log::note("reference has 2 audio tracks; add --2track if the audio comes out 2x too long");
+    }
+    log::warnings(rec);
+
     if vid {
-        files.push(video(bsrc, ri, sc, good, bad)?);
+        video(bsrc, ri, sc, good, bad)?;
     }
     for (frames, rt, idx) in &jobs {
-        files.push(audio(bsrc, frames, rt, good, bad, *idx)?);
+        audio(bsrc, frames, rt, good, bad, *idx)?;
     }
-    log::finish(&format!("Done. {}", files.join(" | ")));
     Ok(())
 }
