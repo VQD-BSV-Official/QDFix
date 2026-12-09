@@ -1,11 +1,12 @@
 [package]
-name = "wav-repair"
+name = "rsv-repair"
 version.workspace = true
-build = "../build.rs"
+build = "../../build.rs"
 edition = "2021"
-
 
 [build-dependencies]
 winres = "0.1"
 
+[dependencies]
+memmap2 = "0.9"
 

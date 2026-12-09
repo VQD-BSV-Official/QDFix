@@ -1,7 +1,7 @@
 [package]
 name = "miss-moov"
 version.workspace = true
-build = "../build.rs"
+build = "../../build.rs"
 edition = "2021"
 description = "Recover MP4 with missing moov using a reference file from the same device"
 
