@@ -18,7 +18,7 @@ const TOOLS: [Tool; 6] = [
     Tool { label: "MP4, MOV, 3GP - miss-moov", exe: "miss-moov.exe", reference: Ref::Required, ref_ext: "mp4", bad_ext: &["mp4", "mov", "3gp"] },
     Tool { label: "dat-repair", exe: "dat-repair.exe", reference: Ref::Required, ref_ext: "mp4", bad_ext: &["dat"] },
     Tool { label: "rsv-repair", exe: "rsv-repair.exe", reference: Ref::Required, ref_ext: "mp4", bad_ext: &["rsv"] },
-    Tool { label: "mxf-repair", exe: "mxf-repair.exe", reference: Ref::None, ref_ext: "", bad_ext: &["mxf"] },
+    Tool { label: "mxf-repair", exe: "mxf-repair.exe", reference: Ref::Required, ref_ext: "mxf", bad_ext: &["mxf"] },
     Tool { label: "wav-repair", exe: "wav-repair.exe", reference: Ref::Optional, ref_ext: "wav", bad_ext: &["wav"] },
     Tool { label: "ransom-repair", exe: "ransom-repair.exe", reference: Ref::None, ref_ext: "", bad_ext: &["mp4"] },
 ];
@@ -217,13 +217,49 @@ impl eframe::App for App {
             egui::Frame::none().fill(Color32::from_rgb(0x1e, 0x25, 0x30)).rounding(8.0).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     for line in &self.log {
-                        ui.label(RichText::new(line).monospace().color(Color32::from_rgb(0xd5, 0xdd, 0xe8)));
+                        ui.label(log_job(line));
                     }
                 });
             });
         });
     }
+}
+
+/// Tô màu một dòng log theo nhãn đầu dòng; nội dung dòng giữ nguyên.
+fn log_job(line: &str) -> egui::text::LayoutJob {
+    const TEXT: Color32 = Color32::from_rgb(0xd5, 0xdd, 0xe8);
+    const DIM: Color32 = Color32::from_rgb(0x7f, 0x8e, 0xa3);
+    const STEP: Color32 = Color32::from_rgb(0x6c, 0xb2, 0xff);
+    const GOOD: Color32 = Color32::from_rgb(0x5e, 0xcf, 0x8b);
+    const WARN: Color32 = Color32::from_rgb(0xf0, 0xb4, 0x5a);
+    const BAD: Color32 = Color32::from_rgb(0xf0, 0x71, 0x78);
+
+    fn push(job: &mut egui::text::LayoutJob, s: &str, c: Color32) {
+        job.append(s, 0.0, egui::text::TextFormat::simple(egui::FontId::monospace(14.0), c));
+    }
+
+    let mut job = egui::text::LayoutJob::default();
+    let t = line.trim_start();
+    if t.starts_with('>') {
+        push(&mut job, line, DIM);
+    } else if t.starts_with('[') {
+        push(&mut job, line, STEP);
+    } else if line.starts_with("  ") && line.len() > 13 && line.is_char_boundary(13) {
+        let (key, val) = line.split_at(13); // "  " + nhãn rộng 11
+        let c = match key.trim() {
+            "Saved" | "Recovered" => GOOD,
+            "Skipped" | "Warning" | "Note" => WARN,
+            "Failed" => BAD,
+            _ => TEXT,
+        };
+        push(&mut job, key, DIM);
+        push(&mut job, val, c);
+    } else {
+        push(&mut job, line, TEXT);
+    }
+    job
 }
 
 fn setup_style(ctx: &egui::Context) {
