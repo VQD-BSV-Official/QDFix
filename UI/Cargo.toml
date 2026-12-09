@@ -1,0 +1,8 @@
+[package]
+name = "QDFix"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = "=0.29.1"
+rfd = "=0.15.0"
