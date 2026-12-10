@@ -3,24 +3,34 @@
 use eframe::egui::{self, Color32, RichText};
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const BLUE: Color32 = Color32::from_rgb(0x25, 0x63, 0xc9);
 const BG: Color32 = Color32::from_rgb(0xf6, 0xf8, 0xfb);
+const RED: Color32 = Color32::from_rgb(0xc0, 0x39, 0x2b);
 
 #[derive(PartialEq)]
 enum Ref { None, Required, Optional }
 
-struct Tool { label: &'static str, exe: &'static str, reference: Ref, ref_ext: &'static str, bad_ext: &'static [&'static str] }
+struct Tool {
+    label: &'static str,
+    exe: &'static str,
+    reference: Ref,
+    ref_ext: &'static [&'static str],
+    bad_ext: &'static [&'static str],
+    raw_opts: bool, // có các tuỳ chọn -vid / -aud / --2track (chỉ miss-moov)
+}
 
 const TOOLS: [Tool; 6] = [
-    Tool { label: "MP4, MOV, 3GP - miss-moov", exe: "miss-moov.exe", reference: Ref::Required, ref_ext: "mp4", bad_ext: &["mp4", "mov", "3gp"] },
-    Tool { label: "dat-repair", exe: "dat-repair.exe", reference: Ref::Required, ref_ext: "mp4", bad_ext: &["dat"] },
-    Tool { label: "rsv-repair", exe: "rsv-repair.exe", reference: Ref::Required, ref_ext: "mp4", bad_ext: &["rsv"] },
-    Tool { label: "mxf-repair", exe: "mxf-repair.exe", reference: Ref::Required, ref_ext: "mxf", bad_ext: &["mxf"] },
-    Tool { label: "wav-repair", exe: "wav-repair.exe", reference: Ref::Optional, ref_ext: "wav", bad_ext: &["wav"] },
-    Tool { label: "ransom-repair", exe: "ransom-repair.exe", reference: Ref::None, ref_ext: "", bad_ext: &["mp4"] },
+    Tool { label: "MP4, MOV, 3GP – missing moov", exe: "miss-moov.exe", reference: Ref::Required, ref_ext: &["mp4", "mov", "3gp"], bad_ext: &["mp4", "mov", "3gp"], raw_opts: true },
+    Tool { label: "DAT – Rebuild moov", exe: "dat-repair.exe", reference: Ref::Required, ref_ext: &["mp4"], bad_ext: &["dat"], raw_opts: false },
+    Tool { label: "RSV – Rebuild moov", exe: "rsv-repair.exe", reference: Ref::Required, ref_ext: &["mp4"], bad_ext: &["rsv"], raw_opts: false },
+    Tool { label: "MXF – Repair structure", exe: "mxf-repair.exe", reference: Ref::Required, ref_ext: &["mxf"], bad_ext: &["mxf"], raw_opts: false },
+    Tool { label: "WAV – Repair structure", exe: "wav-repair.exe", reference: Ref::Optional, ref_ext: &["wav"], bad_ext: &["wav"], raw_opts: false },
+    Tool { label: "MP4 – Ransomware damage", exe: "ransom-repair.exe", reference: Ref::None, ref_ext: &[], bad_ext: &["mp4"], raw_opts: false },
 ];
 
 enum Msg { Line(String), Done(bool) }
@@ -34,8 +44,30 @@ struct App {
     audio: bool,
     two_track: bool,
     log: Vec<String>,
-    rx: Option<Receiver<Msg>>,
+    job: Option<Job>,
     result: Option<bool>,
+    stopped: bool,
+}
+
+/// Tiến trình tool đang chạy. Bị huỷ (kill) khi bấm Stop hoặc khi đóng cửa sổ.
+struct Job {
+    child: Arc<Mutex<Child>>,
+    rx: Receiver<Msg>,
+    stopped: bool,
+}
+
+impl Job {
+    fn kill(&self) {
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+        }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.kill();
+    }
 }
 
 /// Thư mục "tool" nằm cạnh app; khi `cargo run` thì lấy ở thư mục hiện tại.
@@ -92,16 +124,23 @@ fn progress(ui: &mut egui::Ui, running: bool, result: Option<bool>) {
         let phase = (ui.input(|i| i.time) * 2.0).sin() as f32 * 0.5 + 0.5;
         let min = track.min + egui::vec2((track.width() - width) * phase, 0.0);
         ui.painter().rect_filled(egui::Rect::from_min_size(min, egui::vec2(width, 8.0)), 4.0, BLUE);
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
     } else if let Some(ok) = result {
-        let color = if ok { BLUE } else { Color32::from_rgb(0xc0, 0x39, 0x2b) };
+        let color = if ok { BLUE } else { RED };
         ui.painter().rect_filled(track, 4.0, color);
     }
 }
 
 impl App {
     fn ready(&self) -> bool {
-        self.rx.is_none() && self.bad.is_some() && (TOOLS[self.tool].reference != Ref::Required || self.good.is_some())
+        self.job.is_none() && self.bad.is_some() && (TOOLS[self.tool].reference != Ref::Required || self.good.is_some())
+    }
+
+    fn stop(&mut self) {
+        if let Some(j) = &mut self.job {
+            j.stopped = true;
+            j.kill();
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -112,7 +151,7 @@ impl App {
             if let Some(g) = &self.good { cmd.arg(g); }
         }
         cmd.arg(&bad);
-        if self.tool == 0 {
+        if t.raw_opts {
             for (on, flag) in [(self.video, "-vid"), (self.audio, "-aud"), (self.two_track, "--2track")] {
                 if on { cmd.arg(flag); }
             }
@@ -127,25 +166,29 @@ impl App {
 
         self.log = vec![format!("> {} {}", t.exe, cmd.get_args().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "))];
         self.result = None;
+        self.stopped = false;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.log.push(format!("Cannot start tool: {e}"));
+                self.result = Some(false);
+                return;
+            }
+        };
+        let (out, err) = (child.stdout.take(), child.stderr.take());
+        let child = Arc::new(Mutex::new(child));
         let (tx, rx) = channel();
-        self.rx = Some(rx);
+        self.job = Some(Job { child: child.clone(), rx, stopped: false });
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let ok = match cmd.spawn() {
-                Ok(mut child) => {
-                    let err = child.stderr.take().map(|e| {
-                        let (tx, ctx) = (tx.clone(), ctx.clone());
-                        std::thread::spawn(move || pump(e, &tx, &ctx))
-                    });
-                    if let Some(out) = child.stdout.take() { pump(out, &tx, &ctx); }
-                    if let Some(h) = err { let _ = h.join(); }
-                    child.wait().map(|s| s.success()).unwrap_or(false)
-                }
-                Err(e) => {
-                    let _ = tx.send(Msg::Line(format!("Cannot start tool: {e}")));
-                    false
-                }
-            };
+            let err = err.map(|e| {
+                let (tx, ctx) = (tx.clone(), ctx.clone());
+                std::thread::spawn(move || pump(e, &tx, &ctx))
+            });
+            if let Some(o) = out { pump(o, &tx, &ctx); }
+            if let Some(h) = err { let _ = h.join(); }
+            // pipe chỉ đóng khi tiến trình thoát (hoặc bị kill) nên lúc này mới giữ khoá để wait
+            let ok = child.lock().ok().and_then(|mut c| c.wait().ok()).is_some_and(|s| s.success());
             let _ = tx.send(Msg::Done(ok));
             ctx.request_repaint();
         });
@@ -154,25 +197,42 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        let msgs: Vec<Msg> = self.rx.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
-        for m in msgs {
-            match m {
-                Msg::Line(l) => self.log.push(l),
-                Msg::Done(ok) => { self.result = Some(ok); self.rx = None; }
+        let mut done = None;
+        if let Some(job) = &self.job {
+            for m in job.rx.try_iter() {
+                match m {
+                    Msg::Line(l) => self.log.push(l),
+                    Msg::Done(ok) => done = Some(ok),
+                }
             }
         }
-        let running = self.rx.is_some();
+        if let Some(ok) = done {
+            let stopped = self.job.take().is_some_and(|j| j.stopped);
+            self.stopped = stopped;
+            self.result = Some(ok && !stopped);
+            if stopped { self.log.push("  Stopped by user".to_string()); }
+        }
+        let running = self.job.is_some();
+        let stopping = self.job.as_ref().is_some_and(|j| j.stopped);
         let frame = egui::Frame::none().fill(BG);
         let bottom = frame.inner_margin(egui::Margin { left: 16.0, right: 16.0, top: 10.0, bottom: 16.0 });
         let center = frame.inner_margin(egui::Margin { left: 16.0, right: 16.0, top: 16.0, bottom: 0.0 });
 
         egui::TopBottomPanel::bottom("actions").frame(bottom).show_separator_line(false).show(ctx, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let button = egui::Button::new(RichText::new("Repair").color(Color32::WHITE).strong()).fill(BLUE);
-                let clicked = ui.add_enabled_ui(self.ready(), |ui| ui.add_sized([100.0, 36.0], button).clicked()).inner;
-                if clicked { self.start(ctx); }
+                if running {
+                    let stop = egui::Button::new(RichText::new("Stop").color(RED).strong()).stroke(egui::Stroke::new(1.0, RED));
+                    let clicked = ui.add_enabled_ui(!stopping, |ui| ui.add_sized([100.0, 36.0], stop).clicked()).inner;
+                    if clicked { self.stop(); }
+                } else {
+                    let button = egui::Button::new(RichText::new("Repair").color(Color32::WHITE).strong()).fill(BLUE);
+                    let clicked = ui.add_enabled_ui(self.ready(), |ui| ui.add_sized([100.0, 36.0], button).clicked()).inner;
+                    if clicked { self.start(ctx); }
+                }
                 let text = match self.result {
+                    _ if stopping => "Stopping…",
                     _ if running => "Working…",
+                    _ if self.stopped => "Stopped",
                     Some(true) => "Done",
                     Some(false) => "Failed",
                     None => "",
@@ -202,10 +262,10 @@ impl eframe::App for App {
                 let t = &TOOLS[self.tool];
                 if t.reference != Ref::None {
                     let title = if t.reference == Ref::Optional { "Reference (opt)" } else { "Reference file" };
-                    file_row(ui, title, &[t.ref_ext], &mut self.good);
+                    file_row(ui, title, t.ref_ext, &mut self.good);
                 }
                 file_row(ui, "Damaged file", t.bad_ext, &mut self.bad);
-                if self.tool == 0 {
+                if t.raw_opts {
                     ui.horizontal(|ui| {
                         label(ui, "");
                         ui.checkbox(&mut self.video, "Video only (raw)");
@@ -290,11 +350,20 @@ fn setup_style(ctx: &egui::Context) {
     }
 }
 
+/// Icon cửa sổ/taskbar (PNG 256x256 nhúng sẵn trong exe); lỗi giải mã thì chạy không icon.
+fn window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory_with_format(include_bytes!("../../../assets/QDFix.png"), image::ImageFormat::Png).ok()?;
+    let img = img.into_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData { rgba: img.into_raw(), width, height })
+}
+
 fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([720.0, 660.0]).with_min_inner_size([680.0, 440.0]),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size([720.0, 660.0]).with_min_inner_size([680.0, 440.0]);
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("QDFix", options, Box::new(|cc| {
         setup_style(&cc.egui_ctx);
         Ok(Box::new(App::default()))

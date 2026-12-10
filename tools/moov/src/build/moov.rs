@@ -2,7 +2,8 @@
 
 use crate::mp4::boxes::{find, parse_boxes};
 use crate::mp4::reference::{RefInfo, RefTrack};
-use crate::util::{be32, be64, mk, p32, p64};
+use qdcore::io::{be32, be64, put32, put64};
+use qdcore::mp4::{self, make_box};
 
 pub struct NewTrack {
     pub n: u64,
@@ -34,84 +35,25 @@ pub fn durs_rle(n: u64, rt: &RefTrack) -> (Vec<(u32, u32)>, u64) {
     (out, prev)
 }
 
-pub fn patch_dur(p: &[u8], o0: usize, o1: usize, val: u64) -> Vec<u8> {
+fn patch_dur(typ: &[u8], p: &[u8], val: u64) -> Vec<u8> {
     let mut v = p.to_vec();
-    if v.is_empty() {
-        return v;
-    }
-    if v[0] == 0 {
-        if v.len() >= o0 + 4 {
-            let x = val.min(u32::MAX as u64) as u32;
-            v[o0..o0 + 4].copy_from_slice(&x.to_be_bytes());
-        }
-    } else if v.len() >= o1 + 8 {
-        v[o1..o1 + 8].copy_from_slice(&val.to_be_bytes());
+    if let Ok(t) = typ.try_into() {
+        mp4::set_duration(t, &mut v, val);
     }
     v
 }
 
 pub fn build_stbl(nt: &NewTrack, rt: &RefTrack, shift: i64, use64: bool) -> Vec<u8> {
-    let mut o: Vec<u8> = Vec::new();
-    o.extend(mk(b"stsd", &rt.stsd));
-
-    let mut p = Vec::new();
-    p32(&mut p, 0);
-    p32(&mut p, nt.durs.len() as u32);
-    for d in &nt.durs {
-        p32(&mut p, d.0);
-        p32(&mut p, d.1);
-    }
-    o.extend(mk(b"stts", &p));
-
+    let mut o = make_box(b"stsd", &rt.stsd);
+    o.extend(make_box(b"stts", &mp4::stts(&nt.durs)));
     if &rt.kind == b"vide" {
-        let mut p = Vec::new();
-        p32(&mut p, 0);
-        p32(&mut p, nt.sync.len() as u32);
-        for s in &nt.sync {
-            p32(&mut p, *s);
-        }
-        o.extend(mk(b"stss", &p));
+        o.extend(make_box(b"stss", &mp4::stss(&nt.sync)));
     }
-
-    let mut ents: Vec<(u32, u32)> = Vec::new();
-    for (i, c) in nt.chunks.iter().enumerate() {
-        if ents.last().map_or(true, |e| e.1 != c.1) {
-            ents.push((i as u32 + 1, c.1));
-        }
-    }
-    let mut p = Vec::new();
-    p32(&mut p, 0);
-    p32(&mut p, ents.len() as u32);
-    for e in &ents {
-        p32(&mut p, e.0);
-        p32(&mut p, e.1);
-        p32(&mut p, 1);
-    }
-    o.extend(mk(b"stsc", &p));
-
-    let mut p = Vec::new();
-    p32(&mut p, 0);
-    p32(&mut p, nt.const_size);
-    p32(&mut p, nt.n as u32);
-    if nt.const_size == 0 {
-        for s in &nt.sizes {
-            p32(&mut p, *s);
-        }
-    }
-    o.extend(mk(b"stsz", &p));
-
-    let mut p = Vec::new();
-    p32(&mut p, 0);
-    p32(&mut p, nt.chunks.len() as u32);
-    for c in &nt.chunks {
-        let off = (c.0 as i64 + shift) as u64;
-        if use64 {
-            p64(&mut p, off);
-        } else {
-            p32(&mut p, off as u32);
-        }
-    }
-    o.extend(mk(if use64 { b"co64" } else { b"stco" }, &p));
+    o.extend(make_box(b"stsc", &mp4::stsc(nt.chunks.iter().map(|c| (c.1, 1)))));
+    o.extend(make_box(b"stsz", &mp4::stsz(nt.const_size, nt.n as u32, &nt.sizes)));
+    let offs: Vec<u64> = nt.chunks.iter().map(|c| (c.0 as i64 + shift) as u64).collect();
+    let (typ, p) = mp4::chunk_offsets(&offs, use64);
+    o.extend(make_box(&typ, &p));
     o
 }
 
@@ -125,7 +67,7 @@ pub fn patch_edts(edts: &[u8], mdur: u64) -> (Vec<u8>, u64) {
             let cnt = be32(&p[4..]) as usize;
             let esz = if ver == 0 { 12 } else { 20 };
             if p.len() < 8 + cnt * esz {
-                out.extend(mk(&b.typ, p));
+                out.extend(make_box(&b.typ, p));
                 continue;
             }
             let mut ents: Vec<(u64, i64, u32)> = Vec::new();
@@ -147,46 +89,46 @@ pub fn patch_edts(edts: &[u8], mdur: u64) -> (Vec<u8>, u64) {
             }
             let mut body = Vec::new();
             body.extend_from_slice(&p[..4]);
-            p32(&mut body, cnt as u32);
+            put32(&mut body, cnt as u32);
             for e in &ents {
                 if ver == 0 {
-                    p32(&mut body, e.0 as u32);
-                    p32(&mut body, e.1 as i32 as u32);
-                    p32(&mut body, e.2);
+                    put32(&mut body, e.0 as u32);
+                    put32(&mut body, e.1 as i32 as u32);
+                    put32(&mut body, e.2);
                 } else {
-                    p64(&mut body, e.0);
-                    p64(&mut body, e.1 as u64);
-                    p32(&mut body, e.2);
+                    put64(&mut body, e.0);
+                    put64(&mut body, e.1 as u64);
+                    put32(&mut body, e.2);
                 }
             }
-            out.extend(mk(&b.typ, &body));
+            out.extend(make_box(&b.typ, &body));
         } else {
-            out.extend(mk(&b.typ, p));
+            out.extend(make_box(&b.typ, p));
         }
     }
-    (mk(b"edts", &out), lead)
+    (make_box(b"edts", &out), lead)
 }
 
 pub fn build_mdia(payload: &[u8], stbl_new: &[u8], media_dur: u64) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     for b in parse_boxes(payload) {
         if &b.typ == b"mdhd" {
-            out.extend(mk(&b.typ, &patch_dur(b.payload, 16, 24, media_dur)));
+            out.extend(make_box(&b.typ, &patch_dur(&b.typ, b.payload, media_dur)));
         } else if &b.typ == b"minf" {
             let mut m: Vec<u8> = Vec::new();
             for c in parse_boxes(b.payload) {
                 if &c.typ == b"stbl" {
-                    m.extend(mk(&c.typ, stbl_new));
+                    m.extend(make_box(&c.typ, stbl_new));
                 } else {
-                    m.extend(mk(&c.typ, c.payload));
+                    m.extend(make_box(&c.typ, c.payload));
                 }
             }
-            out.extend(mk(&b.typ, &m));
+            out.extend(make_box(&b.typ, &m));
         } else {
-            out.extend(mk(&b.typ, b.payload));
+            out.extend(make_box(&b.typ, b.payload));
         }
     }
-    mk(b"mdia", &out)
+    make_box(b"mdia", &out)
 }
 
 pub fn build_trak(payload: &[u8], nt: &NewTrack, rt: &RefTrack, movie_ts: u32, shift: i64, use64: bool) -> (Vec<u8>, u64) {
@@ -209,16 +151,16 @@ pub fn build_trak(payload: &[u8], nt: &NewTrack, rt: &RefTrack, movie_ts: u32, s
     let mut res: Vec<u8> = Vec::new();
     for b in &tb {
         if &b.typ == b"tkhd" {
-            res.extend(mk(&b.typ, &patch_dur(b.payload, 20, 28, tdur)));
+            res.extend(make_box(&b.typ, &patch_dur(&b.typ, b.payload, tdur)));
         } else if &b.typ == b"edts" {
             res.extend(&edts_bytes);
         } else if &b.typ == b"mdia" {
             res.extend(build_mdia(b.payload, &stbl_new, nt.media_dur));
         } else {
-            res.extend(mk(&b.typ, b.payload));
+            res.extend(make_box(&b.typ, b.payload));
         }
     }
-    (mk(b"trak", &res), tdur)
+    (make_box(b"trak", &res), tdur)
 }
 
 pub fn build_moov(ri: &RefInfo, vt: &NewTrack, ats: &[&NewTrack], shift: i64, use64: bool) -> Vec<u8> {
@@ -258,14 +200,14 @@ pub fn build_moov(ri: &RefInfo, vt: &NewTrack, ats: &[&NewTrack], shift: i64, us
     let mut body: Vec<u8> = Vec::new();
     for b in &boxes {
         if &b.typ == b"mvhd" {
-            body.extend(mk(&b.typ, &patch_dur(b.payload, 16, 24, maxdur)));
+            body.extend(make_box(&b.typ, &patch_dur(&b.typ, b.payload, maxdur)));
         }
     }
     body.extend(traks);
     for b in &boxes {
         if &b.typ != b"mvhd" && &b.typ != b"trak" {
-            body.extend(mk(&b.typ, b.payload));
+            body.extend(make_box(&b.typ, b.payload));
         }
     }
-    mk(b"moov", &body)
+    make_box(b"moov", &body)
 }

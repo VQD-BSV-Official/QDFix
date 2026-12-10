@@ -7,6 +7,7 @@ description = "Recover MP4 with missing moov using a reference file from the sam
 
 [dependencies]
 qdlog = { path = "../../crates/qdlog" }
+qdcore = { path = "../../crates/qdcore" }
 
 [build-dependencies]
 winres = "0.1"

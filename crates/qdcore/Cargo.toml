@@ -1,0 +1,5 @@
+[package]
+name = "qdcore"
+version.workspace = true
+edition = "2021"
+description = "Shared byte, file and MP4 helpers for QDFix tools"

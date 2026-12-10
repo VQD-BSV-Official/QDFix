@@ -1,31 +1,15 @@
 // dat-repair <good.mp4> <bad.dat> [out]
 // Dựng lại moov cho DAT (mdat thô của Canon có các khối "repi") từ moov của file tham chiếu.
-use std::{env, fs::File, io::{self, BufWriter, Read, Seek, SeekFrom, Write}, path::Path, process::exit};
+use std::{env, fs::File, io::{self, BufWriter, Write}, path::Path, process::exit};
 
+use qdcore::io::{be32, be64, check_output, copy_range, default_out, le32, read_full, set32, set64};
+use qdcore::mp4;
 use qdlog::SEP;
 
 type R<T> = io::Result<T>;
 const MAXG: u64 = 256; // khoảng đệm tối đa giữa 2 frame
 
 fn bad<T>(m: &str) -> R<T> { Err(io::Error::new(io::ErrorKind::InvalidData, m)) }
-fn be(b: &[u8]) -> u32 { u32::from_be_bytes(b[..4].try_into().unwrap()) }
-fn le(b: &[u8]) -> u32 { u32::from_le_bytes(b[..4].try_into().unwrap()) }
-fn get(d: &[u8], o: usize, w: usize) -> u64 { d[o..o + w].iter().fold(0, |a, &x| a << 8 | x as u64) }
-fn put(d: &mut [u8], o: usize, w: usize, v: u64) { for i in 0..w { d[o + i] = (v >> (8 * (w - 1 - i))) as u8 } }
-fn u32s(v: &[u32]) -> Vec<u8> { v.iter().flat_map(|x| x.to_be_bytes()).collect() }
-
-/// Đọc tới khi đầy buf hoặc hết file.
-fn rd(f: &mut File, p: u64, b: &mut [u8]) -> R<usize> {
-    f.seek(SeekFrom::Start(p))?;
-    let mut n = 0;
-    while n < b.len() {
-        let k = f.read(&mut b[n..])?;
-        if k == 0 { break }
-        n += k;
-    }
-    Ok(n)
-}
-
 // ---- cây box ----
 #[derive(Clone)]
 struct B { t: [u8; 4], d: Vec<u8>, c: Vec<B> }
@@ -34,27 +18,20 @@ fn cont(t: &[u8; 4]) -> bool { matches!(t, b"moov" | b"trak" | b"mdia" | b"minf"
 
 fn parse(b: &[u8]) -> Vec<B> {
     let (mut o, mut v) = (0, vec![]);
-    while o + 8 <= b.len() {
-        let (mut s, mut h) = (be(&b[o..]) as usize, 8);
-        if s == 1 && o + 16 <= b.len() { s = u64::from_be_bytes(b[o + 8..o + 16].try_into().unwrap()) as usize; h = 16 }
-        else if s == 0 { s = b.len() - o }
-        if s < h || o + s > b.len() { break }
-        let t: [u8; 4] = b[o + 4..o + 8].try_into().unwrap();
-        let p = &b[o + h..o + s];
+    while let Some(h) = mp4::header(&b[o..], (b.len() - o) as u64) {
+        if h.size > (b.len() - o) as u64 { break }
+        let (t, p) = (h.typ, &b[o + h.hdr as usize..o + h.size as usize]);
         v.push(if cont(&t) { B { t, d: vec![], c: parse(p) } } else { B { t, d: p.to_vec(), c: vec![] } });
-        o += s;
+        o += h.size as usize;
     }
     v
 }
 
 fn ser(b: &B, o: &mut Vec<u8>) {
-    let s = o.len();
-    o.extend_from_slice(&[0; 4]);
-    o.extend_from_slice(&b.t);
-    o.extend_from_slice(&b.d);
-    for c in &b.c { ser(c, o) }
-    let n = (o.len() - s) as u32;
-    o[s..s + 4].copy_from_slice(&n.to_be_bytes());
+    mp4::write_box(o, &b.t, |o| {
+        o.extend_from_slice(&b.d);
+        for c in &b.c { ser(c, o) }
+    })
 }
 
 fn kid<'a>(b: &'a B, t: &[u8; 4]) -> Option<&'a B> { b.c.iter().find(|x| &x.t == t) }
@@ -63,24 +40,16 @@ fn kidm<'a>(b: &'a mut B, t: &[u8; 4]) -> Option<&'a mut B> { b.c.iter_mut().fin
 fn read_ref(p: &str) -> R<(Vec<u8>, B)> {
     let mut f = File::open(p)?;
     let len = f.metadata()?.len();
-    let (mut o, mut ftyp, mut moov) = (0u64, None, None);
-    while o + 8 <= len {
-        let mut h = [0u8; 16];
-        let n = rd(&mut f, o, &mut h)?;
-        let (mut s, mut hl) = (be(&h) as u64, 8);
-        if s == 1 && n == 16 { s = u64::from_be_bytes(h[8..16].try_into().unwrap()); hl = 16 }
-        else if s == 0 { s = len - o }
-        if s < hl || o + s > len { break }
-        if matches!(&h[4..8], b"ftyp" | b"moov") {
-            let mut v = vec![0; (s - hl) as usize];
-            rd(&mut f, o + hl, &mut v)?;
-            if &h[4..8] == b"ftyp" {
-                ftyp = Some([&(s as u32).to_be_bytes()[..], b"ftyp", &v].concat());
-            } else {
-                moov = Some(B { t: *b"moov", d: vec![], c: parse(&v) });
-            }
+    let (mut ftyp, mut moov) = (None, None);
+    for (o, h) in mp4::file_boxes(&mut f, len)? {
+        if !matches!(&h.typ, b"ftyp" | b"moov") { continue }
+        let mut v = vec![0; (h.size - h.hdr) as usize];
+        read_full(&mut f, o + h.hdr, &mut v)?;
+        if &h.typ == b"ftyp" {
+            ftyp = Some(mp4::make_box(b"ftyp", &v));
+        } else {
+            moov = Some(B { t: *b"moov", d: vec![], c: parse(&v) });
         }
-        o += s;
     }
     match (ftyp, moov) { (Some(a), Some(b)) => Ok((a, b)), _ => bad("reference has no ftyp/moov") }
 }
@@ -92,7 +61,7 @@ struct Tk { off: Vec<u64>, sz: Vec<u32>, cn: Vec<u32>, key: Vec<bool> } // video
 fn find_repi(f: &mut File, mut p: u64, len: u64) -> R<Option<u64>> {
     let mut b = vec![0u8; 1 << 14];
     while p + 20 <= len {
-        let n = rd(f, p, &mut b)?;
+        let n = read_full(f, p, &mut b)?;
         if n < 20 { break }
         for i in 0..=n - 20 {
             if &b[i..i + 4] == b"repi" && b[i + 7] == 0x83 && matches!(&b[i + 8..i + 12], b"tmcd" | b"aac " | b"vide") {
@@ -108,8 +77,8 @@ fn find_repi(f: &mut File, mut p: u64, len: u64) -> R<Option<u64>> {
 fn nal(f: &mut File, p: u64, t: u64, len: u64) -> R<Option<bool>> {
     let (mut s, mut idr, mut h) = (0u64, false, [0u8; 5]);
     while s < t {
-        if p + s + 5 > len || rd(f, p + s, &mut h)? < 5 { return Ok(None) }
-        let l = be(&h) as u64;
+        if p + s + 5 > len || read_full(f, p + s, &mut h)? < 5 { return Ok(None) }
+        let l = be32(&h) as u64;
         if l == 0 || h[4] & 0x80 != 0 { return Ok(None) }
         idr |= h[4] & 31 == 5;
         s += 4 + l;
@@ -123,13 +92,13 @@ fn scan(f: &mut File, len: u64) -> R<([Tk; 3], u32)> {
     let mut p = find_repi(f, 0, len)?;
     while let Some(o) = p {
         let mut h = [0u8; 20];
-        if rd(f, o, &mut h)? < 20 { break }
-        let (l, sz, n) = ((le(&h[4..]) & 0xff_ffff) as u64, le(&h[12..]), le(&h[16..]) as usize);
+        if read_full(f, o, &mut h)? < 20 { break }
+        let (l, sz, n) = ((le32(&h[4..]) & 0xff_ffff) as u64, le32(&h[12..]), le32(&h[16..]) as usize);
         if n > 1 << 20 || (sz == 0 && l != 20 + 4 * n as u64) { p = find_repi(f, o + 4, len)?; continue }
         let tab: Vec<u32> = if sz == 0 {
             let mut b = vec![0u8; 4 * n];
-            rd(f, o + 20, &mut b)?;
-            b.chunks_exact(4).map(le).collect()
+            read_full(f, o + 20, &mut b)?;
+            b.chunks_exact(4).map(le32).collect()
         } else { vec![sz; n] };
         let k = match &h[8..12] { b"vide" => 0, b"aac " => 1, _ => 2 };
         let mut q = o + l;
@@ -161,26 +130,20 @@ fn scan(f: &mut File, len: u64) -> R<([Tk; 3], u32)> {
 }
 
 // ---- dựng moov ----
-fn dpos(t: &[u8; 4], v: u8) -> (usize, usize) {
-    let l = v == 1;
-    match t { b"tkhd" => if l { (28, 8) } else { (20, 4) }, b"elst" => if l { (8, 8) } else { (8, 4) }, _ => if l { (24, 8) } else { (16, 4) } }
-}
-fn dget(b: &B) -> u64 { let (o, w) = dpos(&b.t, b.d[0]); get(&b.d, o, w) }
-fn shift(b: &mut B, d: i128) -> u64 {
-    let (o, w) = dpos(&b.t, b.d[0]);
-    let v = (get(&b.d, o, w) as i128 + d).max(0) as u64;
-    put(&mut b.d, o, w, v);
-    v
+/// elst 1 entry: segment_duration nằm ở offset 8.
+fn shift_elst(d: &mut [u8], dd: i128) {
+    let add = |v: u64| (v as i128 + dd).max(0) as u64;
+    if d[0] == 1 { let v = add(be64(&d[8..])); set64(d, 8, v) } else { let v = add(be32(&d[8..]) as u64); set32(d, 8, v as u32) }
 }
 
 fn fix(s: &mut B, x: &Tk, k: usize, base: u64, delta: u32) {
     let n = x.sz.len() as u32;
     // ctts/sdtp: lặp mẫu GOP đầu tiên của REF
-    let ks: Vec<u32> = kid(s, b"stss").map_or(vec![], |c| c.d[8..].chunks_exact(4).map(be).collect());
+    let ks: Vec<u32> = kid(s, b"stss").map_or(vec![], |c| c.d[8..].chunks_exact(4).map(be32).collect());
     let per = if ks.len() > 1 { (ks[1] - ks[0]) as usize } else { usize::MAX };
     let pc: Option<Vec<u32>> = kid(s, b"ctts").map(|c| {
         let mut v = vec![];
-        for e in c.d[8..].chunks_exact(8) { v.extend(std::iter::repeat(be(&e[4..])).take(be(e) as usize)) }
+        for e in c.d[8..].chunks_exact(8) { v.extend(std::iter::repeat(be32(&e[4..])).take(be32(e) as usize)) }
         v.truncate(per);
         v
     }).filter(|p| !p.is_empty());
@@ -189,37 +152,26 @@ fn fix(s: &mut B, x: &Tk, k: usize, base: u64, delta: u32) {
     for c in &mut s.c {
         let t = c.t;
         let nd = match &t {
-            b"stts" => Some([vec![0; 4], u32s(&[1, n, delta])].concat()),
+            b"stts" => Some(mp4::stts(&[(n, delta)])),
             b"stss" if k == 0 => {
                 let kv: Vec<u32> = x.key.iter().enumerate().filter(|e| *e.1).map(|e| e.0 as u32 + 1).collect();
-                Some([vec![0; 4], u32s(&[kv.len() as u32]), u32s(&kv)].concat())
+                Some(mp4::stss(&kv))
             }
             b"ctts" if k == 0 && pc.is_some() => {
                 let p = pc.as_ref().unwrap();
-                let mut e: Vec<(u32, u32)> = vec![];
-                for &g in &gi {
-                    let v = p[g % p.len()];
-                    match e.last_mut() { Some(l) if l.1 == v => l.0 += 1, _ => e.push((1, v)) }
-                }
-                let f: Vec<u32> = e.iter().flat_map(|a| [a.0, a.1]).collect();
-                Some([c.d[..4].to_vec(), u32s(&[e.len() as u32]), u32s(&f)].concat())
+                Some(mp4::ctts(&c.d, &mp4::rle(gi.iter().map(|&g| p[g % p.len()]))))
             }
             b"sdtp" if k == 0 && pd.is_some() => {
                 let p = pd.as_ref().unwrap();
                 Some([c.d[..4].to_vec(), gi.iter().map(|&g| p[g % p.len()]).collect()].concat())
             }
-            b"stsc" => {
-                let mut e: Vec<[u32; 3]> = vec![];
-                for (i, &v) in x.cn.iter().enumerate() { if e.last().map_or(true, |l| l[1] != v) { e.push([i as u32 + 1, v, 1]) } }
-                Some([vec![0; 4], u32s(&[e.len() as u32]), u32s(&e.concat())].concat())
-            }
-            b"stsz" => Some(if x.sz.iter().all(|&v| v == x.sz[0]) { [vec![0; 4], u32s(&[x.sz[0], n])].concat() }
-                else { [vec![0; 4], u32s(&[0, n]), u32s(&x.sz)].concat() }),
+            b"stsc" => Some(mp4::stsc(x.cn.iter().map(|&v| (v, 1)))),
+            b"stsz" => Some(if x.sz.iter().all(|&v| v == x.sz[0]) { mp4::stsz(x.sz[0], n, &[]) } else { mp4::stsz(0, n, &x.sz) }),
             b"stco" | b"co64" => {
-                c.t = *b"co64";
-                let mut v = [vec![0; 4], u32s(&[x.off.len() as u32])].concat();
-                for &o in &x.off { v.extend((o + base).to_be_bytes()) }
-                Some(v)
+                let offs: Vec<u64> = x.off.iter().map(|&o| o + base).collect();
+                let (t, d) = mp4::chunk_offsets(&offs, true);
+                c.t = t;
+                Some(d)
             }
             _ => None,
         };
@@ -234,50 +186,52 @@ fn trak(t: &mut B, tk: &[Tk; 3], base: u64, mts: i128, md: &mut u64) -> bool {
     if x.sz.is_empty() { return false }
     let (ts, dm) = {
         let Some(m) = kidm(t, b"mdia") else { return false };
-        let delta = kid(m, b"minf").and_then(|a| kid(a, b"stbl")).and_then(|a| kid(a, b"stts")).map_or(0, |s| be(&s.d[12..]));
+        let delta = kid(m, b"minf").and_then(|a| kid(a, b"stbl")).and_then(|a| kid(a, b"stts")).map_or(0, |s| be32(&s.d[12..]));
         let Some(mh) = kid(m, b"mdhd") else { return false };
-        let ts = get(&mh.d, if mh.d[0] == 1 { 20 } else { 12 }, 4) as i128;
-        let (od, nd) = (dget(mh) as i128, x.sz.len() as u64 * delta as u64);
+        let Some(ts) = mp4::timescale(&mh.d) else { return false };
+        let ts = ts as i128;
+        let (od, nd) = (mp4::duration(b"mdhd", &mh.d).unwrap_or(0) as i128, x.sz.len() as u64 * delta as u64);
         if delta == 0 { return false }
-        if let Some(mh) = kidm(m, b"mdhd") { let (o, w) = dpos(b"mdhd", mh.d[0]); put(&mut mh.d, o, w, nd) }
+        if let Some(mh) = kidm(m, b"mdhd") { mp4::set_duration(b"mdhd", &mut mh.d, nd); }
         if let Some(st) = kidm(m, b"minf").and_then(|a| kidm(a, b"stbl")) { fix(st, x, k, base, delta) }
         (ts, nd as i128 - od)
     };
     let dd = dm * mts / ts;
     let mut nt = 0;
-    if let Some(h) = kidm(t, b"tkhd") { nt = shift(h, dd) }
-    if let Some(e) = kidm(t, b"edts").and_then(|e| kidm(e, b"elst")) { if be(&e.d[4..]) == 1 { shift(e, dd); } }
+    if let Some(h) = kidm(t, b"tkhd") {
+        nt = (mp4::duration(b"tkhd", &h.d).unwrap_or(0) as i128 + dd).max(0) as u64;
+        mp4::set_duration(b"tkhd", &mut h.d, nt);
+    }
+    if let Some(e) = kidm(t, b"edts").and_then(|e| kidm(e, b"elst")) { if be32(&e.d[4..]) == 1 { shift_elst(&mut e.d, dd) } }
     *md = (*md).max(nt);
     true
 }
 
 fn build(tpl: &B, tk: &[Tk; 3], base: u64) -> Vec<u8> {
     let mut m = tpl.clone();
-    let mts = kid(&m, b"mvhd").map_or(1000, |b| get(&b.d, if b.d[0] == 1 { 20 } else { 12 }, 4)) as i128;
+    let mts = kid(&m, b"mvhd").and_then(|b| mp4::timescale(&b.d)).unwrap_or(1000) as i128;
     let mut md = 0;
     for b in std::mem::take(&mut m.c) {
         let mut b = b;
         if &b.t == b"free" || (&b.t == b"trak" && !trak(&mut b, tk, base, mts, &mut md)) { continue }
         m.c.push(b);
     }
-    if let Some(v) = kidm(&mut m, b"mvhd") { let (o, w) = dpos(b"mvhd", v.d[0]); put(&mut v.d, o, w, md) }
+    if let Some(v) = kidm(&mut m, b"mvhd") { mp4::set_duration(b"mvhd", &mut v.d, md); }
     let mut o = vec![];
     ser(&m, &mut o);
     o
 }
 
 fn run(a: &[String]) -> R<()> {
-    let out = a.get(2).cloned().unwrap_or_else(|| {
-        let p = Path::new(&a[1]);
-        p.with_file_name(format!("{}_R.mp4", p.file_stem().unwrap().to_string_lossy())).to_string_lossy().into_owned()
-    });
+    let out = a.get(2).cloned().unwrap_or_else(|| default_out(&a[1], "mp4").to_string_lossy().into_owned());
+    if let Err(e) = check_output(&out, &[Path::new(&a[0]), Path::new(&a[1])]) { return bad(&e) }
     let mut f = File::open(&a[1])?;
     let len = f.metadata()?.len();
     qdlog::head(Some(&a[0]), &a[1], len);
     qdlog::step(1, 2, "SCAN");
     let (ftyp, tpl) = read_ref(&a[0])?;
     let mut h = [0u8; 16];
-    if rd(&mut f, 0, &mut h)? < 16 { return bad("DAT too small") }
+    if read_full(&mut f, 0, &mut h)? < 16 { return bad("DAT too small") }
     let hdr = &h[4..8] == b"mdat";
     let pre = if hdr { 0 } else { 16 }; // DAT không có header mdat -> tự thêm
     let (tk, w) = scan(&mut f, len)?;
@@ -292,13 +246,12 @@ fn run(a: &[String]) -> R<()> {
     o.write_all(&moov)?;
     let total = len + pre;
     if hdr {
-        if be(&h) == 1 { h[8..16].copy_from_slice(&total.to_be_bytes()) } else { h[..4].copy_from_slice(&(total as u32).to_be_bytes()) }
+        if be32(&h) == 1 { set64(&mut h, 8, total) } else { set32(&mut h, 0, total as u32) }
     } else {
-        o.write_all(&[&1u32.to_be_bytes()[..], &b"mdat"[..], &total.to_be_bytes()[..]].concat())?;
+        o.write_all(&mp4::mdat_header(len, true))?;
     }
     o.write_all(&h)?;
-    f.seek(SeekFrom::Start(16))?;
-    io::copy(&mut f, &mut o)?;
+    copy_range(&mut f, &mut o, 16, len - 16)?;
     o.flush()?;
     qdlog::row("Build", if hdr { "moov rebuilt from reference, mdat header kept" } else { "moov rebuilt from reference, mdat header added" });
     qdlog::saved(&out, 0.0);

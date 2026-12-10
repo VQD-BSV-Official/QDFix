@@ -5,10 +5,8 @@ use std::{env, error::Error, fs, io::Write, path::{Path, PathBuf}, process::exit
 struct Fmt { body: Vec<u8>, ch: u16, bits: u16, ba: u16, sr: u32 }
 struct Info { fmt: Option<Fmt>, data: Option<(usize, usize)> } // data = (offset, declared size)
 
+use qdcore::io::{check_output, default_out, le16_at, le32_at};
 use qdlog::{head, note, row, size, step, warn, SEP};
-
-fn rd16(b: &[u8], o: usize) -> Option<u16> { Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?)) }
-fn rd32(b: &[u8], o: usize) -> Option<u32> { Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?)) }
 
 fn find(b: &[u8], tag: &[u8; 4], from: usize, lim: usize) -> Option<usize> {
     b.get(from..b.len().min(lim))?.windows(4).position(|w| w == tag).map(|p| p + from)
@@ -24,10 +22,10 @@ fn pcm(ch: u16, sr: u32, bits: u16) -> Fmt {
 
 // Accept a fmt chunk only if all fields are mutually consistent
 fn fmt_at(b: &[u8], i: usize) -> Option<(Fmt, usize)> {
-    let sz = rd32(b, i + 4)? as usize;
+    let sz = le32_at(b, i + 4)? as usize;
     if !(16..=40).contains(&sz) { return None; }
     let d = b.get(i + 8..i + 8 + sz)?;
-    let (tag, ch, sr, br, ba, bits) = (rd16(d, 0)?, rd16(d, 2)?, rd32(d, 4)?, rd32(d, 8)?, rd16(d, 12)?, rd16(d, 14)?);
+    let (tag, ch, sr, br, ba, bits) = (le16_at(d, 0)?, le16_at(d, 2)?, le32_at(d, 4)?, le32_at(d, 8)?, le16_at(d, 12)?, le16_at(d, 14)?);
     let ok = matches!(tag, 1 | 3 | 0xFFFE) && (1..=32).contains(&ch) && (1000..=768_000).contains(&sr)
         && matches!(bits, 8 | 16 | 24 | 32 | 64) && ba as u32 == ch as u32 * (bits as u32 / 8) && br == sr * ba as u32;
     ok.then(|| (Fmt { body: d.to_vec(), ch, bits, ba, sr }, i + 8 + sz))
@@ -41,7 +39,7 @@ fn parse(b: &[u8]) -> Info {
         i = p + 1;
     }
     let lim = if fmt.is_some() { 1 << 20 } else { 4096 };
-    let data = find(b, b"data", from, lim).and_then(|p| Some((p + 8, rd32(b, p + 4)? as usize)));
+    let data = find(b, b"data", from, lim).and_then(|p| Some((p + 8, le32_at(b, p + 4)? as usize)));
     Info { fmt, data }
 }
 
@@ -110,6 +108,9 @@ fn run(good: Option<&String>, bad: &str, out: &Path) -> Result<(), Box<dyn Error
     h.extend_from_slice(b"data");
     h.extend((len as u32).to_le_bytes());
 
+    let mut inputs = vec![Path::new(bad)];
+    inputs.extend(good.map(Path::new));
+    check_output(out, &inputs)?;
     let mut f = fs::File::create(out)?;
     f.write_all(&h)?;
     f.write_all(&b[off..off + len])?;
@@ -128,9 +129,6 @@ fn main() {
             exit(2)
         }
     };
-    let out = out.map(PathBuf::from).unwrap_or_else(|| {
-        let p = Path::new(bad);
-        p.with_file_name(format!("{}_R.wav", p.file_stem().unwrap_or_default().to_string_lossy()))
-    });
+    let out = out.map(PathBuf::from).unwrap_or_else(|| default_out(bad, "wav"));
     qdlog::run(|| run(good, bad, &out).map_err(|e| e.to_string()));
 }

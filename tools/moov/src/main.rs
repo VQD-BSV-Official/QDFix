@@ -24,6 +24,7 @@ use std::process;
 use build::moov::{durs_rle, NewTrack};
 use build::output;
 use mp4::reference::{analyze_ref, RefTrack};
+use qdcore::io::{check_output, default_out};
 use util::{Res, Src};
 
 fn mk_audio(frames: &[(u64, u32)], rt: &RefTrack) -> NewTrack {
@@ -47,9 +48,9 @@ struct Opts {
 
 fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
     let (two, raw) = (o.two, o.vid || o.aud);
-    let out = output::default_out(bad);
-    if !raw && (Path::new(&out) == Path::new(bad) || Path::new(&out) == Path::new(good)) {
-        return Err("output path equals an input path".into());
+    let out = default_out(bad, "mp4").to_string_lossy().into_owned();
+    if !raw {
+        check_output(&out, &[Path::new(good), Path::new(bad)])?;
     }
 
     let rsrc = Src::open(good)?;

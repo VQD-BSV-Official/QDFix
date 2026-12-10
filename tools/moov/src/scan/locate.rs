@@ -3,7 +3,8 @@
 use super::audio::head_ok;
 use super::video::nal_head_ok;
 use super::{probe, Cfg};
-use crate::util::{be32, be64, Src};
+use crate::util::Src;
+use qdcore::io::{be32, be64};
 
 pub struct Loc {
     pub data_start: u64, // byte đầu tiên của dữ liệu mẫu
@@ -49,7 +50,7 @@ pub fn locate(src: &Src, cfg: &Cfg) -> Option<Loc> {
             first = false;
         }
         if &typ == b"mdat" {
-            let end = if size == 0 || size < hdr || pos + size > src.len { src.len } else { pos + size };
+            let end = if size == 0 || size < hdr || size > src.len - pos { src.len } else { pos + size };
             if probe(src, cfg, pos + hdr, end, 4) {
                 return Some(Loc { data_start: pos + hdr, hdr, end, clean: clean && ftyp.is_some(), ftyp });
             }
@@ -58,7 +59,7 @@ pub fn locate(src: &Src, cfg: &Cfg) -> Option<Loc> {
         if &typ == b"moov" {
             clean = false;
         }
-        if size < hdr || pos + size > src.len {
+        if size < hdr || size > src.len - pos {
             break;
         }
         pos += size;
@@ -89,7 +90,7 @@ pub fn locate(src: &Src, cfg: &Cfg) -> Option<Loc> {
                                 None => 0,
                             };
                         }
-                        let end = if sz == 0 || sz < hdr || start + sz > src.len { src.len } else { start + sz };
+                        let end = if sz == 0 || sz < hdr || sz > src.len - start { src.len } else { start + sz };
                         if probe(src, cfg, start + hdr, end, 4) {
                             return Some(Loc { data_start: start + hdr, hdr, end, ftyp: None, clean: false });
                         }
