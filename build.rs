@@ -3,7 +3,7 @@ fn main() {
 
 
     res.set("FileDescription", "Video Repair Tool");
-    res.set("ProductName", "QDFix Media");
+    res.set("ProductName", "QDFix");
 
     res.set("LegalCopyright", "Copyright (c) 2026 Vũ Quang Đại");
     res.set("Comments", "Author: Vũ Quang Đại | Email: QDai.Dev08@gmail.com");
