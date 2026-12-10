@@ -1,8 +1,11 @@
 [package]
 name = "QDFix"
-version = "1.0.0"
 edition = "2021"
+build = "../../build.rs"
 
 [dependencies]
 eframe = "=0.29.1"
 rfd = "=0.15.0"
+
+[build-dependencies]
+winres = "0.1"
