@@ -1,11 +1,13 @@
 [package]
 name = "QDFix"
+version.workspace = true
 edition = "2021"
 build = "../../build.rs"
 
 [dependencies]
 eframe = "=0.29.1"
 rfd = "=0.15.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [build-dependencies]
 winres = "0.1"
