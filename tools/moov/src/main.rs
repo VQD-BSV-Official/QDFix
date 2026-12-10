@@ -167,8 +167,5 @@ fn main() {
         log::usage();
         process::exit(2);
     }
-    if let Err(e) = run(&pos[0], &pos[1], &o) {
-        log::error(&e);
-        process::exit(1);
-    }
+    qdlog::run(|| run(&pos[0], &pos[1], &o));
 }

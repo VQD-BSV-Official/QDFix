@@ -5,8 +5,7 @@ use std::{env, error::Error, fs, io::Write, path::{Path, PathBuf}, process::exit
 struct Fmt { body: Vec<u8>, ch: u16, bits: u16, ba: u16, sr: u32 }
 struct Info { fmt: Option<Fmt>, data: Option<(usize, usize)> } // data = (offset, declared size)
 
-macro_rules! step { ($n:expr, $k:expr, $($a:tt)*) => { println!("[{}/5] {:<10} {}", $n, $k, format!($($a)*)) } }
-macro_rules! note { ($($a:tt)*) => { println!("      · {}", format!($($a)*)) } }
+use qdlog::{head, note, row, size, step, warn, SEP};
 
 fn rd16(b: &[u8], o: usize) -> Option<u16> { Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?)) }
 fn rd32(b: &[u8], o: usize) -> Option<u32> { Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?)) }
@@ -46,41 +45,39 @@ fn parse(b: &[u8]) -> Info {
     Info { fmt, data }
 }
 
-fn sz(n: usize) -> String {
-    if n >= 1 << 20 { format!("{:.2} MB", n as f64 / 1048576.0) } else { format!("{:.1} KB", n as f64 / 1024.0) }
-}
+fn sz(n: usize) -> String { size(n as u64) }
 
 fn desc(f: &Fmt) -> String {
     let t = match f.body[0] { 3 => "float", 0xFE => "ext", _ => "PCM" };
-    format!("{} Hz · {}ch · {}-bit · {t}", f.sr, f.ch, f.bits)
+    format!("{} Hz{SEP}{}ch{SEP}{}-bit{SEP}{t}", f.sr, f.ch, f.bits)
 }
 
 fn run(good: Option<&String>, bad: &str, out: &Path) -> Result<(), Box<dyn Error>> {
-    println!("wav-repair\n");
     let b = fs::read(bad).map_err(|e| format!("cannot read {bad}: {e}"))?;
     let g = match good {
         Some(p) => Some(fs::read(p).map_err(|e| format!("cannot read {p}: {e}"))?),
         None => None,
     };
-    step!(1, "Read", "{bad} ({})", sz(b.len()));
-    if let Some(g) = &g { note!("reference: {}", sz(g.len())); }
+    head(good.map(String::as_str), bad, b.len() as u64);
 
+    step(1, 3, "ANALYZE REFERENCE");
     let gi = g.as_deref().map(parse);
     match gi.as_ref().map(|i| i.fmt.as_ref()) {
-        None => step!(2, "Reference", "skipped (no good file)"),
-        Some(Some(f)) => step!(2, "Reference", "{}", desc(f)),
-        Some(None) => step!(2, "Reference", "⚠ no valid header in good file"),
+        None => note("no reference file"),
+        Some(Some(f)) => row("Format", &desc(f)),
+        Some(None) => warn("no valid header in reference file"),
     }
 
+    step(2, 3, "SCAN");
     let bi = parse(&b);
     let bd = bi.data;
-    step!(3, "Analyze", "fmt {} · data {}",
+    row("Found", &format!("fmt {}{SEP}data {}",
         if bi.fmt.is_some() { "OK" } else { "bad/missing" },
-        bd.map_or("not found".into(), |(o, s)| format!("@{o}, declared {}", sz(s))));
+        bd.map_or("not found".into(), |(o, s)| format!("@ 0x{o:X}, declared {}", sz(s)))));
 
-    let (fmt, src) = if let Some(f) = bi.fmt { (f, "from bad file") }
-        else if let Some(f) = gi.as_ref().and_then(|i| i.fmt.clone()) { (f, "from good file") }
-        else { (pcm(2, 44100, 16), "⚠ guessed defaults") };
+    let (fmt, src) = if let Some(f) = bi.fmt { (f, "from input") }
+        else if let Some(f) = gi.as_ref().and_then(|i| i.fmt.clone()) { (f, "from reference") }
+        else { warn("no valid fmt in either file, guessing 44100 Hz 2ch 16-bit"); (pcm(2, 44100, 16), "guessed") };
     // No 'data' tag: use the good file's data offset (same encoder), fall back to 44
     let off = bd.map_or_else(|| gi.as_ref().and_then(|i| i.data).map_or(44, |d| d.0).min(b.len()), |d| d.0);
     let rest = b.len() - off;
@@ -93,9 +90,14 @@ fn run(good: Option<&String>, bad: &str, out: &Path) -> Result<(), Box<dyn Error
     let len = len / ba * ba;
     if len == 0 { return Err("no audio data to recover".into()); }
     if len > u32::MAX as usize - 1024 { return Err("data > 4 GB, exceeds WAV limit".into()); }
-    step!(4, "Rebuild", "{} [{src}]", desc(&fmt));
-    note!("data @{off} · {} (declared {})", sz(len), declared.map_or("-".into(), sz));
-    if rest != len && declared.is_none_or(|s| !plausible(s)) { note!("dropped {} trailing byte(s)", rest - len); }
+    let secs = (len / ba) as f64 / fmt.sr as f64;
+    row("Recovered", &format!("{} ({}%){SEP}{:.3}s", qdlog::pair(len as u64, b.len() as u64), qdlog::pct(len as u64, b.len() as u64), secs));
+    if rest != len && declared.is_none_or(|s| !plausible(s)) {
+        row("Skipped", &format!("{} B @ 0x{:X} (trailing, not a whole sample)", rest - len, off + len));
+    }
+
+    step(3, 3, "WRITE");
+    row("Build", &format!("{} [{src}]", desc(&fmt)));
 
     let (fl, fp, dp) = (fmt.body.len(), fmt.body.len() & 1, len & 1);
     let mut h = Vec::with_capacity(48 + fl);
@@ -112,9 +114,7 @@ fn run(good: Option<&String>, bad: &str, out: &Path) -> Result<(), Box<dyn Error
     f.write_all(&h)?;
     f.write_all(&b[off..off + len])?;
     if dp == 1 { f.write_all(&[0])?; }
-    let secs = (len / ba) as f64 / fmt.sr as f64;
-    step!(5, "Write", "{} ({}, {:.2}s)", out.display(), sz(h.len() + len + dp), secs);
-    println!("\n✓ Done");
+    qdlog::saved(&out.display().to_string(), 0.0);
     Ok(())
 }
 
@@ -132,5 +132,5 @@ fn main() {
         let p = Path::new(bad);
         p.with_file_name(format!("{}_R.wav", p.file_stem().unwrap_or_default().to_string_lossy()))
     });
-    if let Err(e) = run(good, bad, &out) { eprintln!("✗ {e}"); exit(1); }
+    qdlog::run(|| run(good, bad, &out).map_err(|e| e.to_string()));
 }

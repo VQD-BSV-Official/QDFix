@@ -1,9 +1,10 @@
-//! Mọi dòng in ra màn hình đều đi qua đây (tiếng Anh, text thuần, không màu).
+//! Log riêng của miss-moov; phần dùng chung nằm ở crate `qdlog`.
 
 use crate::extract::{esds_info, param_sets, u16_at};
 use crate::mp4::reference::RefInfo;
 
-const SEP: &str = " │ ";
+pub use qdlog::{note, row, saved, secs};
+use qdlog::{pair, pct, size, SEP};
 
 /// Số liệu sau khi quét, dùng cho Found / Recovered / Skipped / Warning.
 pub struct Rec {
@@ -23,45 +24,12 @@ impl Rec {
     }
 }
 
-pub fn row(k: &str, v: &str) {
-    println!("  {:<11}{}", k, v);
-}
-
-pub fn note(v: &str) {
-    row("Note", v);
-}
-
-pub fn secs(t: u64, ts: u32) -> f64 {
-    t as f64 / ts.max(1) as f64
-}
-
-fn size(b: u64) -> String {
-    if b >= 1_000_000 { format!("{:.1} MB", b as f64 / 1e6) } else { format!("{:.1} KB", b as f64 / 1e3) }
-}
-
-/// "3.1 / 25.9 MB": đơn vị theo mẫu số.
-fn pair(a: u64, t: u64) -> String {
-    let (d, u) = if t >= 1_000_000 { (1e6, "MB") } else { (1e3, "KB") };
-    let a = if a == 0 { "0".to_string() } else { format!("{:.1}", a as f64 / d) };
-    format!("{} / {:.1} {}", a, t as f64 / d, u)
-}
-
-/// Cắt xuống; còn byte chưa cứu thì tối đa 99%.
-fn pct(a: u64, t: u64) -> u64 {
-    if t == 0 {
-        return 0;
-    }
-    let p = a * 100 / t;
-    if a < t { p.min(99) } else { p }
-}
-
 pub fn head(good: &str, bad: &str, len: u64) {
-    row("Reference", good);
-    row("Input", &format!("{}  {}", bad, size(len)));
+    qdlog::head(Some(good), bad, len);
 }
 
 pub fn step(n: u8, title: &str) {
-    println!("\n  [{}/2] {}", n, title);
+    qdlog::step(n, 2, title);
 }
 
 /// Dòng Format: codec/profile/độ phân giải/fps của video và codec/tần số/kênh của audio.
@@ -155,26 +123,11 @@ pub fn summary(r: &Rec) {
 pub fn warnings(r: &Rec) {
     let p = pct(r.good, r.len);
     if p < 50 {
-        row("Warning", &format!("Only {}% recovered, data after offset 0x{:07X} is unreadable", p, r.good));
+        qdlog::warn(&format!("Only {}% recovered, data after offset 0x{:07X} is unreadable", p, r.good));
     }
     if let Some(a) = r.aud.iter().filter(|a| a.1 > 0.0).map(|a| (a.1 - r.vid).abs() * 1000.0).find(|&d| d > 100.0) {
-        row("Warning", &format!("A/V drift {:.0} ms", a));
+        qdlog::warn(&format!("A/V drift {:.0} ms", a));
     }
-}
-
-/// `secs` > 0 thì in thêm bitrate.
-pub fn saved(path: &str, secs: f64) {
-    let n = std::fs::metadata(path).map_or(0, |m| m.len());
-    let mut d = size(n);
-    if secs > 0.0 {
-        d += &format!(", {:.1} Mbps", n as f64 * 8.0 / secs / 1e6);
-    }
-    row("Saved", &format!("{}  ({})", path, d));
-}
-
-pub fn error(msg: &str) {
-    println!();
-    row("Failed", msg);
 }
 
 pub fn usage() {
