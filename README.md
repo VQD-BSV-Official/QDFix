@@ -45,6 +45,7 @@ QDFix/
 │
 ├── crates/
 │   └── qdlog/              # Shared console log format (all tools)
+│   └── qdcore/
 ├── assets/                 # Logo
 ├── apps/
 │   └── UI/                 # GUI >> QDFix.exe
