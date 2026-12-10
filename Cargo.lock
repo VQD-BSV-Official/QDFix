@@ -795,7 +795,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "dat-repair"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "winres",
 ]
@@ -1842,7 +1842,7 @@ dependencies = [
 
 [[package]]
 name = "miss-moov"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "winres",
 ]
@@ -1859,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "mxf-repair"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "winres",
 ]
@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "ransom-repair"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "winres",
 ]
@@ -2600,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "rsv-repair"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "memmap2",
  "winres",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "wav-repair"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "winres",
 ]

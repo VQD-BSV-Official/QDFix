@@ -3,7 +3,7 @@ resolver = "2"
 members = ["apps/UI", "tools/moov", "tools/ransom", "tools/dat", "tools/mxf", "tools/rsv", "tools/wav"]
 
 [workspace.package]
-version = "1.0.3"
+version = "1.0.4"
 
 
 [profile.release]
