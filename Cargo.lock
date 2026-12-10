@@ -4,10 +4,11 @@ version = 4
 
 [[package]]
 name = "QDFix"
-version = "1.0.0"
+version = "0.0.0"
 dependencies = [
  "eframe",
  "rfd",
+ "winres",
 ]
 
 [[package]]
