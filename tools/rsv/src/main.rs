@@ -1,45 +1,32 @@
 use memmap2::Mmap;
+use qdcore::io::{be16, be32, be64, check_output, default_out, put32};
+use qdcore::mp4::{self, make_box, write_box};
 use qdlog::SEP;
 use std::{collections::HashMap, env, fs::File, io::{BufWriter, Write}, path::Path};
 
 type R<T> = Result<T, String>;
-fn r32(b: &[u8]) -> u32 { u32::from_be_bytes(b[..4].try_into().unwrap()) }
-fn r64(b: &[u8]) -> u64 { u64::from_be_bytes(b[..8].try_into().unwrap()) }
-fn w(o: &mut Vec<u8>, v: u32) { o.extend_from_slice(&v.to_be_bytes()) }
-
 #[derive(Clone, Copy)]
 struct B { t: [u8; 4], s: usize, p: usize, e: usize }
 
 fn boxes(d: &[u8], mut p: usize, end: usize) -> Vec<B> {
     let mut v = vec![];
     while p + 8 <= end {
-        let (mut z, mut h) = (r32(&d[p..]) as usize, 8);
-        if z == 1 && p + 16 <= end { z = r64(&d[p + 8..]) as usize; h = 16 } else if z == 0 { z = end - p }
-        if z < h { break }
-        v.push(B { t: d[p + 4..p + 8].try_into().unwrap(), s: p, p: p + h, e: p.saturating_add(z).min(end) });
-        p = p.saturating_add(z);
+        let rem = (end - p) as u64;
+        let Some(h) = mp4::header(&d[p..end], rem) else { break };
+        let z = h.size.min(rem) as usize; // box cụt ở cuối: cắt cho vừa
+        v.push(B { t: h.typ, s: p, p: p + h.hdr as usize, e: p + z });
+        p += z;
     }
     v
 }
 fn sub(d: &[u8], b: B, t: &[u8; 4]) -> Option<B> { boxes(d, b.p, b.e).into_iter().find(|c| &c.t == t) }
 
-fn bx(o: &mut Vec<u8>, t: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) {
-    let s = o.len();
-    o.extend_from_slice(&[0; 4]);
-    o.extend_from_slice(t);
-    f(o);
-    let n = (o.len() - s) as u32;
-    o[s..s + 4].copy_from_slice(&n.to_be_bytes());
-}
-fn fb(o: &mut Vec<u8>, t: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) { bx(o, t, |o| { w(o, 0); f(o) }) }
 fn cp(g: &[u8], o: &mut Vec<u8>, b: B) { o.extend_from_slice(&g[b.s..b.e]) }
-// sao chép box và ghi đè duration (v0: off0, v1: off1 tính từ payload)
-fn cpd(g: &[u8], o: &mut Vec<u8>, b: B, off0: usize, off1: usize, v: u64) {
-    let v1 = g[b.p] == 1;
-    let s = o.len();
+// sao chép box và ghi đè duration
+fn cpd(g: &[u8], o: &mut Vec<u8>, b: B, v: u64) {
+    let s = o.len() + (b.p - b.s);
     cp(g, o, b);
-    let at = s + b.p - b.s + if v1 { off1 } else { off0 };
-    if v1 { o[at..at + 8].copy_from_slice(&v.to_be_bytes()) } else { o[at..at + 4].copy_from_slice(&(v as u32).to_be_bytes()) }
+    mp4::set_duration(&b.t, &mut o[s..], v);
 }
 
 struct Bits<'a>(&'a [u8], usize);
@@ -109,10 +96,10 @@ fn poclsb(d: &[u8], p: usize, e: usize, s: (u32, u32, bool)) -> i64 {
 struct Fr { s: usize, e: usize, sync: bool, sl: usize, rf: bool, idr: bool }
 // một frame = AUD + SEI/SPS/PPS + slice; None nếu thiếu/cụt
 fn frame(d: &[u8], p: usize) -> Option<Fr> {
-    if p + 6 > d.len() || r32(&d[p..]) != 2 || d[p + 4] & 31 != 9 { return None }
+    if p + 6 > d.len() || be32(&d[p..]) != 2 || d[p + 4] & 31 != 9 { return None }
     let (mut q, mut f) = (p + 6, Fr { s: p, e: 0, sync: false, sl: 0, rf: false, idr: false });
     while q + 5 <= d.len() {
-        let (n, t) = (r32(&d[q..]) as usize, d[q + 4]);
+        let (n, t) = (be32(&d[q..]) as usize, d[q + 4]);
         let ty = t & 31;
         // sau slice đầu chỉ chấp nhận slice cùng loại (tránh nuốt nhầm audio)
         if n == 0 || n > 8 << 20 || t & 0x80 != 0 || !matches!(ty, 1 | 5 | 6 | 7 | 8) || (f.sl != 0 && t != d[f.sl + 4]) { break }
@@ -138,26 +125,24 @@ struct Tk { b: B, k: u8, ts: u32, dl: u32, ss: u32, co: usize }
 fn mm(p: &str) -> R<Mmap> { unsafe { Mmap::map(&File::open(p).map_err(|e| format!("{p}: {e}"))?) }.map_err(|e| e.to_string()) }
 
 fn tabs(n: usize, dl: u32, sz: &[u32], fx: u32, ch: &[(u64, usize)], ss: &[usize], ct: &[u32]) -> Vec<u8> {
-    let mut o = vec![];
-    fb(&mut o, b"stts", |o| { w(o, 1); w(o, n as u32); w(o, dl) });
-    if !ct.is_empty() {
-        let mut r: Vec<(u32, u32)> = vec![];
-        for &c in ct { match r.last_mut() { Some(l) if l.1 == c => l.0 += 1, _ => r.push((1, c)) } }
-        fb(&mut o, b"ctts", |o| { w(o, r.len() as u32); for (a, b) in &r { w(o, *a); w(o, *b) } });
+    let mut o = make_box(b"stts", &mp4::stts(&[(n as u32, dl)]));
+    if !ct.is_empty() { o.extend(make_box(b"ctts", &mp4::ctts(&[0; 4], &mp4::rle(ct.iter().copied())))) }
+    if !ss.is_empty() {
+        let s: Vec<u32> = ss.iter().map(|&i| i as u32 + 1).collect();
+        o.extend(make_box(b"stss", &mp4::stss(&s)));
     }
-    if !ss.is_empty() { fb(&mut o, b"stss", |o| { w(o, ss.len() as u32); for &i in ss { w(o, i as u32 + 1) } }) }
-    let mut r: Vec<(usize, usize)> = vec![];
-    for (i, c) in ch.iter().enumerate() { if r.last().map_or(true, |l| l.1 != c.1) { r.push((i + 1, c.1)) } }
-    fb(&mut o, b"stsc", |o| { w(o, r.len() as u32); for (a, b) in &r { w(o, *a as u32); w(o, *b as u32); w(o, 1) } });
-    fb(&mut o, b"stsz", |o| { w(o, fx); w(o, n as u32); for &s in sz { w(o, s) } });
-    fb(&mut o, b"co64", |o| { w(o, ch.len() as u32); for c in ch { o.extend_from_slice(&c.0.to_be_bytes()) } });
+    o.extend(make_box(b"stsc", &mp4::stsc(ch.iter().map(|c| (c.1 as u32, 1)))));
+    o.extend(make_box(b"stsz", &mp4::stsz(fx, n as u32, sz)));
+    let offs: Vec<u64> = ch.iter().map(|c| c.0).collect();
+    let (t, p) = mp4::chunk_offsets(&offs, true);
+    o.extend(make_box(&t, &p));
     o
 }
 
 fn run() -> R<()> {
     let a: Vec<String> = env::args().collect();
     if a.len() < 3 { eprintln!("rsv-repair <good.mp4> <bad.rsv> [out]"); std::process::exit(2) }
-    let out = a.get(3).cloned().unwrap_or_else(|| format!("{}_R.mp4", Path::new(&a[2]).with_extension("").display()));
+    let out = a.get(3).cloned().unwrap_or_else(|| default_out(&a[2], "mp4").to_string_lossy().into_owned());
     let (gm, bm) = (mm(&a[1])?, mm(&a[2])?);
     let (g, bd) = (&gm[..], &bm[..]);
     qdlog::head(Some(&a[1]), &a[2], bd.len() as u64);
@@ -176,13 +161,13 @@ fn run() -> R<()> {
             let sd = sub(g, st, b"stsd")?;
             let k = match (&g[h.p + 8..h.p + 12], &g[sd.p + 12..sd.p + 16]) { (b"vide", _) => 0, (b"soun", _) => 1, (_, b"rtmd") => 2, _ => return None };
             let sz = sub(g, st, b"stsz")?;
-            let ss = match r32(&g[sz.p + 4..]) {
-                0 if k == 1 => (u16::from_be_bytes([g[sd.p + 32], g[sd.p + 33]]) * u16::from_be_bytes([g[sd.p + 34], g[sd.p + 35]]) / 8) as u32,
-                0 => r32(&g[sz.p + 12..]),
+            let ss = match be32(&g[sz.p + 4..]) {
+                0 if k == 1 => (be16(&g[sd.p + 32..]) * be16(&g[sd.p + 34..]) / 8) as u32,
+                0 => be32(&g[sz.p + 12..]),
                 x => x,
             };
-            let co = sub(g, st, b"stco").map(|c| r32(&g[c.p + 8..]) as usize).or_else(|| sub(g, st, b"co64").map(|c| r64(&g[c.p + 8..]) as usize)).unwrap_or(0);
-            Some(Tk { b: tr, k, ts: r32(&g[ts.p + if g[ts.p] == 1 { 20 } else { 12 }..]), dl: r32(&g[sub(g, st, b"stts")?.p + 12..]), ss, co })
+            let co = sub(g, st, b"stco").map(|c| be32(&g[c.p + 8..]) as usize).or_else(|| sub(g, st, b"co64").map(|c| be64(&g[c.p + 8..]) as usize)).unwrap_or(0);
+            Some(Tk { b: tr, k, ts: mp4::timescale(&g[ts.p..ts.e])?, dl: be32(&g[sub(g, st, b"stts")?.p + 12..]), ss, co })
         };
         if let Some(t) = f() { if !tk.iter().any(|x| x.k == t.k) { tk.push(t) } }
     }
@@ -192,7 +177,7 @@ fn run() -> R<()> {
         let sd = sub(g, sub(g, sub(g, sub(g, v.b, b"mdia")?, b"minf")?, b"stbl")?, b"stsd")?;
         let s = &g[sd.p..sd.e];
         let c = &s[s.windows(4).position(|x| x == b"avcC")? + 4..];
-        sps(&c[8..8 + u16::from_be_bytes([c[6], c[7]]) as usize])
+        sps(&c[8..8 + be16(&c[6..]) as usize])
     })();
     qdlog::row("Format", &format!("tracks: video{}{}", au.map_or("", |_| " | audio"), rt.map_or("", |_| " | rtmd")));
     let sig = rt.map(|r| &g[r.co..r.co + 8]);
@@ -262,14 +247,15 @@ fn run() -> R<()> {
     let base = |x: usize| (x - ps) as u64;
     let hl: usize = gb.iter().take_while(|b| &b.t != b"mdat").filter(|b| &b.t != b"moov").map(|b| b.e - b.s).sum();
     let off = |x: usize| hl as u64 + 16 + base(x);
-    let mts = r32(&g[sub(g, moov, b"mvhd").ok_or("good: no mvhd")?.p + if g[sub(g, moov, b"mvhd").unwrap().p] == 1 { 20 } else { 12 }..]) as u64;
+    let mvhd = sub(g, moov, b"mvhd").ok_or("good: no mvhd")?;
+    let mts = mp4::timescale(&g[mvhd.p..mvhd.e]).ok_or("good: bad mvhd")? as u64;
     let mut t: HashMap<usize, (Vec<u8>, u64, u64, Option<Vec<u8>>)> = HashMap::new();
     let ch = |c: &[(usize, usize)]| c.iter().map(|&(o, n)| (off(o), n)).collect::<Vec<_>>();
     let ss: Vec<usize> = (0..nfr).filter(|&i| fr[i].sync).collect();
     let sz: Vec<u32> = fr.iter().map(|f| (f.e - f.s) as u32).collect();
     let ed = (k > 0).then(|| {
         let mut o = vec![];
-        bx(&mut o, b"edts", |o| fb(o, b"elst", |o| { w(o, 1); w(o, (nfr as u64 * v.dl as u64 * mts / v.ts as u64) as u32); w(o, k as u32 * v.dl); w(o, 0x10000) }));
+        write_box(&mut o, b"edts", |o| write_box(o, b"elst", |o| { put32(o, 0); put32(o, 1); put32(o, (nfr as u64 * v.dl as u64 * mts / v.ts as u64) as u32); put32(o, k as u32 * v.dl); put32(o, 0x10000) }));
         o
     });
     let vd = nfr as u64 * v.dl as u64;
@@ -290,21 +276,21 @@ fn run() -> R<()> {
     // moov mới
     const DROP: [&[u8; 4]; 12] = [b"stts", b"ctts", b"stss", b"stsc", b"stsz", b"stz2", b"stco", b"co64", b"sdtp", b"sbgp", b"sgpd", b"cslg"];
     let mut mo = vec![];
-    bx(&mut mo, b"moov", |o| {
+    write_box(&mut mo, b"moov", |o| {
         for c in boxes(g, moov.p, moov.e) {
             match &c.t {
-                b"mvhd" => cpd(g, o, c, 16, 24, dur),
+                b"mvhd" => cpd(g, o, c, dur),
                 b"trak" => if let Some((ex, dm, ts, ed)) = t.get(&c.s) {
-                    bx(o, b"trak", |o| for c in boxes(g, c.p, c.e) {
+                    write_box(o, b"trak", |o| for c in boxes(g, c.p, c.e) {
                         match &c.t {
-                            b"tkhd" => { cpd(g, o, c, 20, 28, dm * mts / ts); if let Some(e) = ed { o.extend_from_slice(e) } }
+                            b"tkhd" => { cpd(g, o, c, dm * mts / ts); if let Some(e) = ed { o.extend_from_slice(e) } }
                             b"edts" => {}
-                            b"mdia" => bx(o, b"mdia", |o| for c in boxes(g, c.p, c.e) {
+                            b"mdia" => write_box(o, b"mdia", |o| for c in boxes(g, c.p, c.e) {
                                 match &c.t {
-                                    b"mdhd" => cpd(g, o, c, 16, 24, *dm),
-                                    b"minf" => bx(o, b"minf", |o| for c in boxes(g, c.p, c.e) {
+                                    b"mdhd" => cpd(g, o, c, *dm),
+                                    b"minf" => write_box(o, b"minf", |o| for c in boxes(g, c.p, c.e) {
                                         if &c.t == b"stbl" {
-                                            bx(o, b"stbl", |o| {
+                                            write_box(o, b"stbl", |o| {
                                                 for c in boxes(g, c.p, c.e) { if !DROP.contains(&&c.t) { cp(g, o, c) } }
                                                 o.extend_from_slice(ex)
                                             })
@@ -322,12 +308,11 @@ fn run() -> R<()> {
         }
     });
 
+    check_output(&out, &[Path::new(&a[1]), Path::new(&a[2])])?;
     let mut f = BufWriter::new(File::create(&out).map_err(|e| format!("{out}: {e}"))?);
     let mut wr = |b: &[u8]| f.write_all(b).map_err(|e| e.to_string());
     for b in gb.iter().take_while(|b| &b.t != b"mdat").filter(|b| &b.t != b"moov") { wr(&g[b.s..b.e])? }
-    wr(&[0, 0, 0, 1])?;
-    wr(b"mdat")?;
-    wr(&(16 + (end - ps) as u64).to_be_bytes())?;
+    wr(&mp4::mdat_header((end - ps) as u64, true))?;
     wr(&bd[ps..end])?;
     wr(&mo)?;
     qdlog::row("Build", &format!("moov rebuilt from reference{}", if k > 0 { format!("{SEP}B-frame shift {k}") } else { String::new() }));

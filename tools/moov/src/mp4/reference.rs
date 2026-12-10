@@ -1,7 +1,9 @@
 //! Phân tích file tham chiếu: ftyp, moov mẫu, thông số từng track.
 
-use super::boxes::{find, parse_boxes, top_boxes, BoxRef};
-use crate::util::{u32_at, u64_at, Res, Src};
+use super::boxes::{find, parse_boxes, BoxRef};
+use crate::util::{Res, Src};
+use qdcore::io::{u32_at, u64_at};
+use qdcore::mp4::{file_boxes, timescale};
 
 /// Audio VBR: khoảng/giá trị phổ biến của kích thước khung và mặt nạ bit hằng số của 2 byte đầu khung.
 #[derive(Clone, Copy)]
@@ -186,7 +188,7 @@ pub fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
     }
     let kind = [hdlr[8], hdlr[9], hdlr[10], hdlr[11]];
     let mdhd = find(&mdia, b"mdhd")?;
-    let media_ts = if *mdhd.first()? == 0 { u32_at(mdhd, 12)? } else { u32_at(mdhd, 20)? };
+    let media_ts = timescale(mdhd)?;
     let minf = parse_boxes(find(&mdia, b"minf")?);
     let stbl = parse_boxes(find(&minf, b"stbl")?);
 
@@ -296,18 +298,17 @@ pub fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
 }
 
 pub fn analyze_ref(src: &Src) -> Res<RefInfo> {
-    let tops = top_boxes(src);
-    let ftyp_b = tops.iter().find(|t| &t.typ == b"ftyp").ok_or("reference has no ftyp")?;
-    let moov_b = tops.iter().find(|t| &t.typ == b"moov").ok_or("reference has no moov")?;
-    let ftyp = src.vec_at(ftyp_b.start, ftyp_b.size as usize).ok_or("cannot read reference ftyp")?;
+    let tops = file_boxes(&mut src.f.borrow_mut(), src.len).map_err(|e| format!("cannot read reference: {e}"))?;
+    let (ftyp_pos, ftyp_h) = *tops.iter().find(|t| &t.1.typ == b"ftyp").ok_or("reference has no ftyp")?;
+    let (moov_pos, moov_h) = *tops.iter().find(|t| &t.1.typ == b"moov").ok_or("reference has no moov")?;
+    let ftyp = src.vec_at(ftyp_pos, ftyp_h.size as usize).ok_or("cannot read reference ftyp")?;
     let moov = src
-        .vec_at(moov_b.start + moov_b.hdr, (moov_b.size - moov_b.hdr) as usize)
+        .vec_at(moov_pos + moov_h.hdr, (moov_h.size - moov_h.hdr) as usize)
         .ok_or("cannot read reference moov")?;
 
     let mb = parse_boxes(&moov);
     let mvhd = find(&mb, b"mvhd").ok_or("reference has no mvhd")?;
-    let ts = if mvhd.first() == Some(&0) { u32_at(mvhd, 12) } else { u32_at(mvhd, 20) };
-    let movie_ts = ts.ok_or("reference mvhd invalid")?;
+    let movie_ts = timescale(mvhd).ok_or("reference mvhd invalid")?;
 
     let mut vide: Option<RefTrack> = None;
     let mut soun: Option<RefTrack> = None;

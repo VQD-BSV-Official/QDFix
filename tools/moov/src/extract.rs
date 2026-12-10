@@ -9,7 +9,8 @@ use crate::build::moov::durs_rle;
 use crate::log;
 use crate::mp4::reference::{RefInfo, RefTrack};
 use crate::scan::{audio_runs, Cfg, Scan};
-use crate::util::{u32_at, Res, Src};
+use crate::util::{Res, Src};
+use qdcore::io::{check_output, tagged_out, u16_at, u32_at};
 
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
@@ -21,12 +22,8 @@ fn we(e: std::io::Error) -> String {
 
 /// <tên file hỏng bỏ đuôi>_<tag>.<ext> (cùng thư mục); không cho trùng file đầu vào.
 fn target(good: &str, bad: &str, tag: &str, ext: &str) -> Res<String> {
-    let p = Path::new(bad);
-    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "out".to_string());
-    let out = p.with_file_name(format!("{}_{}.{}", stem, tag, ext)).to_string_lossy().into_owned();
-    if Path::new(&out) == Path::new(bad) || Path::new(&out) == Path::new(good) {
-        return Err("output path equals an input path".into());
-    }
+    let out = tagged_out(bad, tag, ext).to_string_lossy().into_owned();
+    check_output(&out, &[Path::new(good), Path::new(bad)])?;
     Ok(out)
 }
 
@@ -298,10 +295,6 @@ enum Kind {
     Adts(u8, u8, u8),
     Raw,
     Amr(&'static [u8]),
-}
-
-pub fn u16_at(b: &[u8], o: usize) -> Option<u32> {
-    b.get(o..o + 2).map(|x| ((x[0] as u32) << 8) | x[1] as u32)
 }
 
 fn pcm_info(rt: &RefTrack) -> String {

@@ -14,11 +14,13 @@
 //!
 //! Default output: <input without extension>_R.mp4 (same folder as the input).
 
+use qdcore::io::{be32, be64, check_output, copy_range, default_out, put32, read_vec};
+use qdcore::mp4;
 use qdlog::{size, SEP};
 use std::env;
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 type R<T> = Result<T, Box<dyn Error>>;
@@ -27,33 +29,8 @@ const CONTAINERS: [&[u8; 4]; 7] = [b"moov", b"trak", b"mdia", b"minf", b"stbl", 
 
 // ---------------------------------------------------------------- byte helpers
 
-fn be32(b: &[u8], o: usize) -> u32 {
-    u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-}
-
-fn be64(b: &[u8], o: usize) -> u64 {
-    let mut a = [0u8; 8];
-    a.copy_from_slice(&b[o..o + 8]);
-    u64::from_be_bytes(a)
-}
-
-fn put32(v: &mut Vec<u8>, x: u32) {
-    v.extend_from_slice(&x.to_be_bytes());
-}
-
-fn put64(v: &mut Vec<u8>, x: u64) {
-    v.extend_from_slice(&x.to_be_bytes());
-}
-
 fn find_sub(h: &[u8], n: &[u8]) -> Option<usize> {
     h.windows(n.len()).position(|w| w == n)
-}
-
-fn read_at(f: &mut File, off: u64, n: usize) -> R<Vec<u8>> {
-    f.seek(SeekFrom::Start(off))?;
-    let mut v = vec![0u8; n];
-    f.read_exact(&mut v)?;
-    Ok(v)
 }
 
 struct Rd<'a> {
@@ -109,23 +86,10 @@ fn parse_boxes(b: &[u8]) -> R<Vec<Node>> {
     let mut out = Vec::new();
     let mut p = 0usize;
     while p + 8 <= b.len() {
-        let mut size = be32(b, p) as u64;
-        let typ: [u8; 4] = [b[p + 4], b[p + 5], b[p + 6], b[p + 7]];
-        let mut hdr = 8usize;
-        if size == 1 {
-            if p + 16 > b.len() {
-                return Err("truncated box header".into());
-            }
-            size = be64(b, p + 8);
-            hdr = 16;
-        } else if size == 0 {
-            size = (b.len() - p) as u64;
-        }
-        if size < hdr as u64 || p as u64 + size > b.len() as u64 {
-            return Err("bad box size".into());
-        }
-        let end = p + size as usize;
-        let body = &b[p + hdr..end];
+        let rem = (b.len() - p) as u64;
+        let h = mp4::header(&b[p..], rem).filter(|h| h.size <= rem).ok_or("bad box size")?;
+        let (typ, end) = (h.typ, p + h.size as usize);
+        let body = &b[p + h.hdr as usize..end];
         if CONTAINERS.iter().any(|c| **c == typ) {
             out.push(Node { typ, cont: true, kids: parse_boxes(body)?, data: Vec::new() });
         } else {
@@ -137,18 +101,15 @@ fn parse_boxes(b: &[u8]) -> R<Vec<Node>> {
 }
 
 fn write_node(n: &Node, out: &mut Vec<u8>) {
-    let start = out.len();
-    out.extend_from_slice(&[0, 0, 0, 0]);
-    out.extend_from_slice(&n.typ);
-    if n.cont {
-        for k in &n.kids {
-            write_node(k, out);
+    mp4::write_box(out, &n.typ, |out| {
+        if n.cont {
+            for k in &n.kids {
+                write_node(k, out);
+            }
+        } else {
+            out.extend_from_slice(&n.data);
         }
-    } else {
-        out.extend_from_slice(&n.data);
-    }
-    let sz = (out.len() - start) as u32;
-    out[start..start + 4].copy_from_slice(&sz.to_be_bytes());
+    });
 }
 
 fn find<'a>(n: &'a Node, path: &[[u8; 4]]) -> Option<&'a Node> {
@@ -236,7 +197,7 @@ fn parse_track(trak: &Node) -> R<Track> {
     if md.len() < need {
         return Err("bad mdhd".into());
     }
-    let ts = if md[0] == 1 { be32(md, 20) } else { be32(md, 12) };
+    let ts = mp4::timescale(md).ok_or("bad mdhd")?;
     if ts == 0 {
         return Err("track timescale is 0".into());
     }
@@ -412,7 +373,7 @@ fn first_good_sync(f: &mut File, t: &Track, limit: u64) -> R<Option<usize>> {
         }
         if let Some((o, sz)) = sample_loc(t, idx) {
             if sz > 0 && o + sz <= limit {
-                let buf = read_at(f, o, sz as usize)?;
+                let buf = read_vec(f, o, sz as usize)?;
                 if nal_chain_ok(&buf, t.nal_len, t.hevc) {
                     return Ok(Some(idx));
                 }
@@ -548,82 +509,22 @@ fn apply_track(
         for k in stbl.kids.iter_mut() {
             let typ = k.typ;
             if typ == *b"stsz" {
-                let mut d = Vec::new();
-                put32(&mut d, 0);
-                put32(&mut d, nt.fixed);
-                put32(&mut d, nt.count as u32);
-                if nt.fixed == 0 {
-                    for s in &nt.sizes {
-                        put32(&mut d, *s);
-                    }
-                }
-                k.data = d;
+                k.data = mp4::stsz(nt.fixed, nt.count as u32, &nt.sizes);
             } else if typ == *b"stsc" {
-                let mut runs: Vec<(u32, u32, u32)> = Vec::new();
-                for (i, c) in nt.chunks.iter().enumerate() {
-                    let same = match runs.last() {
-                        Some(r) => r.1 == c.cnt && r.2 == c.desc,
-                        None => false,
-                    };
-                    if !same {
-                        runs.push((i as u32 + 1, c.cnt, c.desc));
-                    }
-                }
-                let mut d = Vec::new();
-                put32(&mut d, 0);
-                put32(&mut d, runs.len() as u32);
-                for r in &runs {
-                    put32(&mut d, r.0);
-                    put32(&mut d, r.1);
-                    put32(&mut d, r.2);
-                }
-                k.data = d;
+                k.data = mp4::stsc(nt.chunks.iter().map(|c| (c.cnt, c.desc)));
             } else if typ == *b"stco" || typ == *b"co64" {
                 let offs: Vec<u64> = nt.chunks.iter().map(|c| c.off - base + pstart).collect();
                 let big = offs.iter().any(|&o| o > u32::MAX as u64);
-                let mut d = Vec::new();
-                put32(&mut d, 0);
-                put32(&mut d, offs.len() as u32);
-                if big {
-                    k.typ = *b"co64";
-                    for o in &offs {
-                        put64(&mut d, *o);
-                    }
-                } else {
-                    k.typ = *b"stco";
-                    for o in &offs {
-                        put32(&mut d, *o as u32);
-                    }
-                }
-                k.data = d;
+                (k.typ, k.data) = mp4::chunk_offsets(&offs, big);
             } else if typ == *b"stts" {
-                let mut d = Vec::new();
-                put32(&mut d, 0);
-                put32(&mut d, nt.stts.len() as u32);
-                for e in &nt.stts {
-                    put32(&mut d, e.0);
-                    put32(&mut d, e.1);
-                }
-                k.data = d;
+                k.data = mp4::stts(&nt.stts);
             } else if typ == *b"ctts" {
                 if let Some(c) = &nt.ctts {
-                    let mut d: Vec<u8> = k.data[..4].to_vec(); // keep version/flags
-                    put32(&mut d, c.len() as u32);
-                    for e in c {
-                        put32(&mut d, e.0);
-                        put32(&mut d, e.1);
-                    }
-                    k.data = d;
+                    k.data = mp4::ctts(&k.data, c); // keep version/flags
                 }
             } else if typ == *b"stss" {
                 if let Some(s) = &nt.stss {
-                    let mut d = Vec::new();
-                    put32(&mut d, 0);
-                    put32(&mut d, s.len() as u32);
-                    for x in s {
-                        put32(&mut d, *x);
-                    }
-                    k.data = d;
+                    k.data = mp4::stss(s);
                 }
             }
         }
@@ -635,33 +536,16 @@ fn apply_track(
     // mdhd duration
     {
         let md = find_mut(trak, &[*b"mdia", *b"mdhd"]).ok_or("no mdhd")?;
-        if md.data[0] == 1 {
-            let o = be64(&md.data, 24);
-            md.data[24..32].copy_from_slice(&o.saturating_sub(dropped).to_be_bytes());
-        } else {
-            let o = be32(&md.data, 16) as u64;
-            md.data[16..20].copy_from_slice(&(o.saturating_sub(dropped) as u32).to_be_bytes());
-        }
+        let o = mp4::duration(b"mdhd", &md.data).ok_or("bad mdhd")?;
+        mp4::set_duration(b"mdhd", &mut md.data, o.saturating_sub(dropped));
     }
 
     // tkhd duration
     let new_dur;
     {
         let tk = find_mut(trak, &[*b"tkhd"]).ok_or("no tkhd")?;
-        let v1 = !tk.data.is_empty() && tk.data[0] == 1;
-        let need = if v1 { 36 } else { 24 };
-        if tk.data.len() < need {
-            return Err("bad tkhd".into());
-        }
-        if v1 {
-            let o = be64(&tk.data, 28).saturating_sub(dm);
-            tk.data[28..36].copy_from_slice(&o.to_be_bytes());
-            new_dur = o;
-        } else {
-            let o = (be32(&tk.data, 20) as u64).saturating_sub(dm);
-            tk.data[20..24].copy_from_slice(&(o as u32).to_be_bytes());
-            new_dur = o;
-        }
+        new_dur = mp4::duration(b"tkhd", &tk.data).ok_or("bad tkhd")?.saturating_sub(dm);
+        mp4::set_duration(b"tkhd", &mut tk.data, new_dur);
     }
 
     // edit list (only the simple single-entry case)
@@ -669,7 +553,7 @@ fn apply_track(
         if let Some(el) = find_mut(trak, &[*b"edts", *b"elst"]) {
             let v1 = !el.data.is_empty() && el.data[0] == 1;
             let need = if v1 { 8 + 20 } else { 8 + 12 };
-            if el.data.len() >= need && be32(&el.data, 4) == 1 {
+            if el.data.len() >= need && be32(&el.data[4..]) == 1 {
                 let delta: i64 = match (&ot.ctts, &nt.ctts) {
                     (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
                         b[0].1 as i32 as i64 - a[0].1 as i32 as i64
@@ -677,15 +561,15 @@ fn apply_track(
                     _ => 0,
                 };
                 if v1 {
-                    let seg = be64(&el.data, 8);
-                    let mt = be64(&el.data, 16) as i64;
+                    let seg = be64(&el.data[8..]);
+                    let mt = be64(&el.data[16..]) as i64;
                     let nseg = seg.saturating_sub(dm);
                     let nmt = if mt >= 0 { (mt + delta).max(0) } else { mt };
                     el.data[8..16].copy_from_slice(&nseg.to_be_bytes());
                     el.data[16..24].copy_from_slice(&(nmt as u64).to_be_bytes());
                 } else {
-                    let seg = be32(&el.data, 8) as u64;
-                    let mt = be32(&el.data, 12) as i32 as i64;
+                    let seg = be32(&el.data[8..]) as u64;
+                    let mt = be32(&el.data[12..]) as i32 as i64;
                     let nseg = seg.saturating_sub(dm);
                     let nmt = if mt >= 0 { (mt + delta).max(0) } else { mt };
                     el.data[8..12].copy_from_slice(&(nseg as u32).to_be_bytes());
@@ -703,21 +587,14 @@ fn try_moov(f: &mut File, bs: u64, len: u64) -> R<Option<(u64, u64, Node)>> {
     if bs + 8 > len {
         return Ok(None);
     }
-    let h = read_at(f, bs, 8)?;
-    let mut size = be32(&h, 0) as u64;
-    if size == 1 {
-        if bs + 16 > len {
-            return Ok(None);
-        }
-        let h2 = read_at(f, bs + 8, 8)?;
-        size = be64(&h2, 0);
-    } else if size == 0 {
-        size = len - bs;
-    }
-    if size < 16 || bs + size > len || size > (512u64 << 20) {
+    let h = read_vec(f, bs, (len - bs).min(16) as usize)?;
+    let Some(size) = mp4::header(&h, len - bs).map(|h| h.size) else {
+        return Ok(None);
+    };
+    if size < 16 || size > len - bs || size > (512u64 << 20) {
         return Ok(None);
     }
-    let bytes = read_at(f, bs, size as usize)?;
+    let bytes = read_vec(f, bs, size as usize)?;
     let mut v = match parse_boxes(&bytes) {
         Ok(v) => v,
         Err(_) => return Ok(None),
@@ -738,7 +615,7 @@ fn find_moov(f: &mut File, len: u64) -> R<(u64, u64, Node)> {
     let mut end = len;
     loop {
         let start = end.saturating_sub(win);
-        let buf = read_at(f, start, (end - start) as usize)?;
+        let buf = read_vec(f, start, (end - start) as usize)?;
         let mut hi = buf.len();
         while hi >= 4 {
             let pos = match buf[..hi].windows(4).rposition(|w| w == b"moov") {
@@ -765,10 +642,10 @@ fn find_moov(f: &mut File, len: u64) -> R<(u64, u64, Node)> {
 /// Valid top-level boxes directly after moov (e.g. Sony "meta"); stops at the first junk.
 fn valid_tail(f: &mut File, from: u64, len: u64) -> R<Vec<u8>> {
     let n = len.saturating_sub(from).min(16 << 20) as usize;
-    let buf = read_at(f, from, n)?;
+    let buf = read_vec(f, from, n)?;
     let mut p = 0usize;
     while p + 8 <= buf.len() {
-        let sz = be32(&buf, p) as usize;
+        let sz = be32(&buf[p..]) as usize;
         let ty = &buf[p + 4..p + 8];
         if sz < 8 || p + sz > buf.len() || !ty.iter().all(|&c| (32..=126).contains(&c)) {
             break;
@@ -780,7 +657,7 @@ fn valid_tail(f: &mut File, from: u64, len: u64) -> R<Vec<u8>> {
 
 fn make_ftyp(head: &[u8]) -> Vec<u8> {
     if head.len() >= 16 && &head[4..8] == b"ftyp" {
-        let sz = be32(head, 0) as usize;
+        let sz = be32(&head) as usize;
         if sz >= 16 && sz <= 256 && sz <= head.len() {
             return head[..sz].to_vec();
         }
@@ -817,7 +694,7 @@ fn run(input: &Path, output: &Path) -> R<()> {
         if mvhd.data.len() < need {
             return Err("bad mvhd".into());
         }
-        if mvhd.data[0] == 1 { be32(&mvhd.data, 20) } else { be32(&mvhd.data, 12) }
+        mp4::timescale(&mvhd.data).ok_or("bad mvhd")?
     };
     if mvts == 0 {
         return Err("movie timescale is 0".into());
@@ -829,7 +706,7 @@ fn run(input: &Path, output: &Path) -> R<()> {
     }
     qdlog::row("Found", &format!("moov @ 0x{:X} ({}){}{} tracks", moov_off, size(moov_len), SEP, tracks.len()));
 
-    let head = read_at(&mut f, 0, len.min(256) as usize)?;
+    let head = read_vec(&mut f, 0, len.min(256) as usize)?;
 
     // --- find out how many leading samples are destroyed
     let mut drops = vec![0usize; tracks.len()];
@@ -907,11 +784,7 @@ fn run(input: &Path, output: &Path) -> R<()> {
     {
         let mv = find_mut(&mut moov, &[*b"mvhd"]).ok_or("no mvhd")?;
         let maxd = tk_durs.iter().cloned().max().unwrap_or(0);
-        if mv.data[0] == 1 {
-            mv.data[24..32].copy_from_slice(&maxd.to_be_bytes());
-        } else {
-            mv.data[16..20].copy_from_slice(&(maxd as u32).to_be_bytes());
-        }
+        mp4::set_duration(b"mvhd", &mut mv.data, maxd);
     }
     let mut moov_bytes = Vec::new();
     write_node(&moov, &mut moov_bytes);
@@ -925,11 +798,7 @@ fn run(input: &Path, output: &Path) -> R<()> {
     qdlog::row("Build", &format!("ftyp + {}-byte mdat header + moov at end", hl));
 
     // --- write output
-    if let (Ok(a), Ok(b)) = (fs::canonicalize(input), fs::canonicalize(output)) {
-        if a == b {
-            return Err("output must not be the same file as the input".into());
-        }
-    }
+    check_output(output, &[input])?;
     let res = write_output(&mut f, output, &ftyp, hl, base, plen, &moov_bytes, &tail);
     if let Err(e) = res {
         let _ = fs::remove_file(output);
@@ -951,26 +820,8 @@ fn write_output(
 ) -> R<()> {
     let mut w = BufWriter::with_capacity(1 << 20, File::create(output)?);
     w.write_all(ftyp)?;
-    let mut h = Vec::new();
-    if hl == 8 {
-        put32(&mut h, (plen + 8) as u32);
-        h.extend_from_slice(b"mdat");
-    } else {
-        put32(&mut h, 1);
-        h.extend_from_slice(b"mdat");
-        put64(&mut h, plen + 16);
-    }
-    w.write_all(&h)?;
-
-    f.seek(SeekFrom::Start(base))?;
-    let mut buf = vec![0u8; 4 << 20];
-    let mut left = plen;
-    while left > 0 {
-        let n = left.min(buf.len() as u64) as usize;
-        f.read_exact(&mut buf[..n])?;
-        w.write_all(&buf[..n])?;
-        left -= n as u64;
-    }
+    w.write_all(&mp4::mdat_header(plen, hl == 16))?;
+    copy_range(f, &mut w, base, plen)?;
     w.write_all(moov_bytes)?;
     w.write_all(tail)?;
     w.flush()?;
@@ -992,16 +843,12 @@ fn main() {
         return;
     }
     let input = PathBuf::from(&args[0]);
-    let stem = input
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "output".to_string());
-    let default_name = format!("{}_R.mp4", stem);
+    let default = default_out(&input, "mp4");
     let output = if args.len() == 2 {
         let o = PathBuf::from(&args[1]);
-        if o.is_dir() { o.join(&default_name) } else { o }
+        if o.is_dir() { o.join(default.file_name().unwrap_or_default()) } else { o }
     } else {
-        input.with_file_name(&default_name)
+        default
     };
     qdlog::run(|| run(&input, &output).map_err(|e| e.to_string()));
 }

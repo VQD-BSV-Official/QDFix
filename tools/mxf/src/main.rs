@@ -18,10 +18,11 @@ use std::env;
 use std::error::Error;
 use std::fmt::Display;
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use qdcore::io::{be32, be64, check_output, copy_range, default_out, read_exact_at, read_vec, set32, set64};
 use qdlog::size;
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -108,8 +109,7 @@ fn parse_klv(f: &mut File, pos: u64, flen: u64) -> Option<Klv> {
     }
     let avail = (flen - pos).min(25) as usize;
     let mut b = [0u8; 25];
-    f.seek(SeekFrom::Start(pos)).ok()?;
-    f.read_exact(&mut b[..avail]).ok()?;
+    read_exact_at(f, pos, &mut b[..avail]).ok()?;
     let key: [u8; 16] = b[..16].try_into().ok()?;
     if !valid_key(&key) {
         return None;
@@ -152,8 +152,7 @@ fn resync(f: &mut File, from: u64, flen: u64) -> Option<u64> {
     let mut pos = from;
     while pos + 17 <= flen {
         let n = (flen - pos).min(buf.len() as u64) as usize;
-        f.seek(SeekFrom::Start(pos)).ok()?;
-        f.read_exact(&mut buf[..n]).ok()?;
+        read_exact_at(f, pos, &mut buf[..n]).ok()?;
         for i in 0..n.saturating_sub(3) {
             if buf[i] == 0x06
                 && buf[i + 1] == 0x0e
@@ -222,36 +221,21 @@ struct Part {
     val: Vec<u8>,
 }
 
-fn be64(v: &[u8], o: usize) -> u64 {
-    u64::from_be_bytes(v[o..o + 8].try_into().unwrap())
-}
-fn be32(v: &[u8], o: usize) -> u32 {
-    u32::from_be_bytes(v[o..o + 4].try_into().unwrap())
-}
-fn put64(v: &mut [u8], o: usize, x: u64) {
-    v[o..o + 8].copy_from_slice(&x.to_be_bytes());
-}
-fn put32(v: &mut [u8], o: usize, x: u32) {
-    v[o..o + 4].copy_from_slice(&x.to_be_bytes());
-}
-
 fn read_part(f: &mut File, k: &Klv) -> Option<Part> {
     if k.len < 88 || k.len > (1 << 20) {
         return None;
     }
-    let mut v = vec![0u8; k.len as usize];
-    f.seek(SeekFrom::Start(k.val())).ok()?;
-    f.read_exact(&mut v).ok()?;
+    let v = read_vec(f, k.val(), k.len as usize).ok()?;
     Some(Part {
         klv: *k,
         status: k.key[14],
-        this: be64(&v, 8),
-        footer: be64(&v, 24),
-        hbc: be64(&v, 32),
-        ibc: be64(&v, 40),
-        isid: be32(&v, 48),
-        boff: be64(&v, 52),
-        bsid: be32(&v, 60),
+        this: be64(&v[8..]),
+        footer: be64(&v[24..]),
+        hbc: be64(&v[32..]),
+        ibc: be64(&v[40..]),
+        isid: be32(&v[48..]),
+        boff: be64(&v[52..]),
+        bsid: be32(&v[60..]),
         val: v,
     })
 }
@@ -266,9 +250,7 @@ fn scan_meta(f: &mut File, region: &[Klv]) -> Res<(Option<(i32, i32)>, Vec<(u64,
         if k.len > (16 << 20) {
             continue;
         }
-        let mut v = vec![0u8; k.len as usize];
-        f.seek(SeekFrom::Start(k.val()))?;
-        f.read_exact(&mut v)?;
+        let v = read_vec(f, k.val(), k.len as usize)?;
         let mut p = 0usize;
         while p + 4 <= v.len() {
             let tag = u16::from_be_bytes([v[p], v[p + 1]]);
@@ -343,9 +325,7 @@ fn load_ref(path: &Path) -> Res<Refr> {
         .copied()
         .collect();
     let end = hreg.last().map_or(hp.end(), |k| k.end());
-    let mut img = vec![0u8; (end - hp.off) as usize];
-    f.seek(SeekFrom::Start(hp.off))?;
-    f.read_exact(&mut img)?;
+    let img = read_vec(&mut f, hp.off, (end - hp.off) as usize)?;
     let (rate, durs) = scan_meta(&mut f, &hreg)?;
     Ok(Refr {
         part: read_part(&mut f, &hp).ok_or("good file: header partition pack is unreadable")?,
@@ -496,46 +476,18 @@ fn write_fill(dst: &mut dyn Write, size: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn raw_copy(
-    src: &mut File,
-    dst: &mut dyn Write,
-    pos: &mut u64,
-    to: u64,
-    buf: &mut [u8],
-    prog: &mut dyn FnMut(u64),
-) -> io::Result<()> {
-    src.seek(SeekFrom::Start(*pos))?;
-    while *pos < to {
-        let n = (to - *pos).min(buf.len() as u64) as usize;
-        src.read_exact(&mut buf[..n])?;
-        dst.write_all(&buf[..n])?;
-        *pos += n as u64;
-        prog(*pos);
-    }
-    Ok(())
-}
-
-fn copy_range(
-    src: &mut File,
-    dst: &mut dyn Write,
-    start: u64,
-    end: u64,
-    edits: &[Edit],
-    prog: &mut dyn FnMut(u64),
-) -> io::Result<()> {
-    let mut buf = vec![0u8; 4 << 20];
+/// Chép [start, end) và áp các `edits` nằm trọn trong đó.
+fn copy_edited(src: &mut File, dst: &mut dyn Write, start: u64, end: u64, edits: &[Edit]) -> io::Result<()> {
     let mut pos = start;
     for e in edits.iter().filter(|e| e.start >= start && e.end <= end) {
-        raw_copy(src, dst, &mut pos, e.start, &mut buf, prog)?;
+        copy_range(src, dst, pos, e.start.saturating_sub(pos))?;
         match &e.act {
             Act::Put(d) => dst.write_all(d)?,
             Act::Fill => write_fill(dst, e.end - e.start)?,
         }
         pos = e.end;
     }
-    raw_copy(src, dst, &mut pos, end, &mut buf, prog)?;
-    prog(end);
-    Ok(())
+    copy_range(src, dst, pos, end.saturating_sub(pos))
 }
 
 // ───────────────────────────── Console output ─────────────────────────────
@@ -562,11 +514,6 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 // ───────────────────────────── Main logic ─────────────────────────────
 
-fn default_out(inp: &Path) -> PathBuf {
-    let stem = inp.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "out".into());
-    inp.with_file_name(format!("{stem}_R.mxf"))
-}
-
 fn run() -> Res<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() < 2 || args.iter().any(|a| a == "-h" || a == "--help") {
@@ -575,10 +522,8 @@ fn run() -> Res<()> {
     }
     let good = PathBuf::from(&args[0]);
     let inp = PathBuf::from(&args[1]);
-    let out = args.get(2).map(PathBuf::from).unwrap_or_else(|| default_out(&inp));
-    if out == inp || out == good {
-        return Err("output must differ from both inputs".into());
-    }
+    let out = args.get(2).map(PathBuf::from).unwrap_or_else(|| default_out(&inp, "mxf"));
+    check_output(&out, &[&good, &inp])?;
     let mut f = File::open(&inp).map_err(|e| format!("cannot open {}: {e}", inp.display()))?;
     let flen = f.metadata()?.len();
 
@@ -809,7 +754,7 @@ fn run() -> Res<()> {
             meta_img
         } else {
             let mut m = Vec::new();
-            copy_range(&mut f, &mut m, pack_end, hdr_end, &edits, &mut |_| {})?;
+            copy_edited(&mut f, &mut m, pack_end, hdr_end, &edits)?;
             m
         };
 
@@ -860,14 +805,14 @@ fn run() -> Res<()> {
 
         let last_part = kept.last().unwrap();
         let mut fv = parts[0].val.clone();
-        put64(&mut fv, 8, cut - base);
-        put64(&mut fv, 16, last_part.klv.off - base);
-        put64(&mut fv, 24, cut - base);
-        put64(&mut fv, 32, meta.len() as u64);
-        put64(&mut fv, 40, index.len() as u64);
-        put32(&mut fv, 48, if index.is_empty() { 0 } else { isid });
-        put64(&mut fv, 52, 0);
-        put32(&mut fv, 60, 0);
+        set64(&mut fv, 8, cut - base);
+        set64(&mut fv, 16, last_part.klv.off - base);
+        set64(&mut fv, 24, cut - base);
+        set64(&mut fv, 32, meta.len() as u64);
+        set64(&mut fv, 40, index.len() as u64);
+        set32(&mut fv, 48, if index.is_empty() { 0 } else { isid });
+        set64(&mut fv, 52, 0);
+        set32(&mut fv, 60, 0);
         footer_block.extend_from_slice(&KEY_FOOTER);
         footer_block.extend_from_slice(&ber4(fv.len()));
         footer_block.extend_from_slice(&fv);
@@ -884,7 +829,7 @@ fn run() -> Res<()> {
     // ── 3. write ───────────────────────────────────────────────────────
     qdlog::step(3, 3, "WRITE");
     let mut w = BufWriter::with_capacity(8 << 20, File::create(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?);
-    copy_range(&mut f, &mut w, 0, cut, &edits, &mut |_| {})?;
+    copy_edited(&mut f, &mut w, 0, cut, &edits)?;
     w.write_all(&footer_block)?;
     w.flush()?;
     let new_len = cut + footer_block.len() as u64;

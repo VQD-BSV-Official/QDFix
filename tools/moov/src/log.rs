@@ -1,6 +1,7 @@
 //! Log riêng của miss-moov; phần dùng chung nằm ở crate `qdlog`.
 
-use crate::extract::{esds_info, param_sets, u16_at};
+use crate::extract::{esds_info, param_sets};
+use qdcore::io::u16_at;
 use crate::mp4::reference::RefInfo;
 
 pub use qdlog::{note, row, saved, secs};
