@@ -797,6 +797,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 name = "dat-repair"
 version = "1.0.4"
 dependencies = [
+ "qdlog",
  "winres",
 ]
 
@@ -1844,6 +1845,7 @@ dependencies = [
 name = "miss-moov"
 version = "1.0.4"
 dependencies = [
+ "qdlog",
  "winres",
 ]
 
@@ -1861,6 +1863,7 @@ dependencies = [
 name = "mxf-repair"
 version = "1.0.4"
 dependencies = [
+ "qdlog",
  "winres",
 ]
 
@@ -2467,6 +2470,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qdlog"
+version = "1.0.4"
+
+[[package]]
 name = "quick-xml"
 version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2534,6 +2541,7 @@ dependencies = [
 name = "ransom-repair"
 version = "1.0.4"
 dependencies = [
+ "qdlog",
  "winres",
 ]
 
@@ -2603,6 +2611,7 @@ name = "rsv-repair"
 version = "1.0.4"
 dependencies = [
  "memmap2",
+ "qdlog",
  "winres",
 ]
 
@@ -3300,6 +3309,7 @@ dependencies = [
 name = "wav-repair"
 version = "1.0.4"
 dependencies = [
+ "qdlog",
  "winres",
 ]
 

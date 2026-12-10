@@ -18,10 +18,11 @@ use std::env;
 use std::error::Error;
 use std::fmt::Display;
 use std::fs::File;
-use std::io::{self, BufWriter, IsTerminal, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use qdlog::size;
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -179,14 +180,12 @@ struct Scan {
 }
 
 fn scan(f: &mut File, flen: u64) -> Scan {
-    let mut bar = Bar::new(flen);
     let (mut klvs, mut gaps) = (Vec::new(), Vec::new());
     let (mut pos, mut run_in, mut tail) = (0u64, 0u64, 0u64);
     while pos < flen {
         if let Some(k) = parse_klv(f, pos, flen) {
             pos = k.end();
             klvs.push(k);
-            bar.tick(pos);
             continue;
         }
         match resync(f, pos + 1, flen) {
@@ -204,7 +203,6 @@ fn scan(f: &mut File, flen: u64) -> Scan {
             }
         }
     }
-    bar.finish();
     Scan { klvs, gaps, run_in, tail }
 }
 
@@ -542,39 +540,8 @@ fn copy_range(
 
 // ───────────────────────────── Console output ─────────────────────────────
 
-struct Bar {
-    total: u64,
-    last: i64,
-    on: bool,
-}
-
-impl Bar {
-    fn new(total: u64) -> Self {
-        Bar { total: total.max(1), last: -1, on: io::stdout().is_terminal() }
-    }
-    fn tick(&mut self, done: u64) {
-        if !self.on {
-            return;
-        }
-        let pct = (done.min(self.total) as u128 * 100 / self.total as u128) as i64;
-        if pct == self.last {
-            return;
-        }
-        self.last = pct;
-        let filled = (pct / 5) as usize;
-        print!("\r      [{}{}] {:>3}%", "#".repeat(filled), "-".repeat(20 - filled), pct);
-        let _ = io::stdout().flush();
-    }
-    fn finish(&mut self) {
-        if self.on {
-            print!("\r{}\r", " ".repeat(40));
-            let _ = io::stdout().flush();
-        }
-    }
-}
-
 fn kv(k: &str, v: impl Display) {
-    println!("      {:<11} {}", k, v);
+    qdlog::row(k, &v.to_string());
 }
 
 fn num(x: u64) -> String {
@@ -587,20 +554,6 @@ fn num(x: u64) -> String {
         o.push(c);
     }
     o
-}
-
-fn size(b: u64) -> String {
-    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let (mut v, mut i) = (b as f64, 0usize);
-    while v >= 1024.0 && i < 4 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{b} B")
-    } else {
-        format!("{v:.2} {}", U[i])
-    }
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -617,8 +570,8 @@ fn default_out(inp: &Path) -> PathBuf {
 fn run() -> Res<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() < 2 || args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("mxf-repair <good.mxf> <bad.mxf> [out]");
-        return Ok(());
+        eprintln!("mxf-repair <good.mxf> <bad.mxf> [out]");
+        std::process::exit(if args.len() < 2 { 2 } else { 0 });
     }
     let good = PathBuf::from(&args[0]);
     let inp = PathBuf::from(&args[1]);
@@ -626,19 +579,15 @@ fn run() -> Res<()> {
     if out == inp || out == good {
         return Err("output must differ from both inputs".into());
     }
-    let t0 = Instant::now();
     let mut f = File::open(&inp).map_err(|e| format!("cannot open {}: {e}", inp.display()))?;
     let flen = f.metadata()?.len();
 
-    println!("mxf-repair {}", env!("CARGO_PKG_VERSION"));
-    println!("  Good    {}", good.display());
-    println!("  Bad     {}  ({})", inp.display(), size(flen));
-    println!("  Output  {}\n", out.display());
+    qdlog::head(Some(&good.display().to_string()), &inp.display().to_string(), flen);
 
     // ── 1. scan ────────────────────────────────────────────────────────
-    println!("[1/3] Scanning KLV structure");
+    qdlog::step(1, 3, "SCAN");
     let rf = load_ref(&good)?;
-    kv("Good", format!("{} per edit unit, header {}", plural(rf.elems as usize, "element", "elements"), size(rf.img.len() as u64)));
+    kv("Format", format!("{} per edit unit, header {}", plural(rf.elems as usize, "element", "elements"), size(rf.img.len() as u64)));
     let Scan { klvs, gaps, run_in, tail } = scan(&mut f, flen);
     if klvs.is_empty() {
         return Err("no valid KLV packets found (not an MXF file, or header destroyed)".into());
@@ -756,7 +705,7 @@ fn run() -> Res<()> {
     }
 
     // ── 2. plan ────────────────────────────────────────────────────────
-    println!("[2/3] Planning repair");
+    qdlog::step(2, 3, "PLAN");
     let mut partial = false;
     let cut: u64;
     if complete {
@@ -848,8 +797,8 @@ fn run() -> Res<()> {
     edits.sort_by_key(|e| e.start);
 
     if complete && edits.is_empty() && tail == 0 {
-        println!("\nNothing to repair: file structure is intact.");
-        println!("(Damage inside essence payload cannot be detected or fixed by this tool.)");
+        qdlog::note("nothing to repair, file structure is intact");
+        qdlog::note("damage inside essence payload cannot be detected or fixed by this tool");
         return Ok(());
     }
 
@@ -933,27 +882,19 @@ fn run() -> Res<()> {
     let _ = partial;
 
     // ── 3. write ───────────────────────────────────────────────────────
-    println!("[3/3] Writing repaired file");
+    qdlog::step(3, 3, "WRITE");
     let mut w = BufWriter::with_capacity(8 << 20, File::create(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?);
-    let mut bar = Bar::new(cut);
-    copy_range(&mut f, &mut w, 0, cut, &edits, &mut |d| bar.tick(d))?;
-    bar.finish();
+    copy_range(&mut f, &mut w, 0, cut, &edits, &mut |_| {})?;
     w.write_all(&footer_block)?;
     w.flush()?;
     let new_len = cut + footer_block.len() as u64;
 
     kv("Size", format!("{} -> {}", size(flen), size(new_len)));
-    println!("\nDone in {:.1} s  ->  {}", t0.elapsed().as_secs_f64(), out.display());
-    println!("Note: structure repaired only; damaged picture/sound data is not reconstructed.");
+    qdlog::saved(&out.display().to_string(), 0.0);
+    qdlog::note("structure repaired only; damaged picture/sound data is not reconstructed");
     Ok(())
 }
 
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("\nError: {e}");
-            ExitCode::FAILURE
-        }
-    }
+fn main() {
+    qdlog::run(|| run().map_err(|e| e.to_string()));
 }

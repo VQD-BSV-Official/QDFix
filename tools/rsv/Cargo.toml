@@ -9,4 +9,5 @@ winres = "0.1"
 
 [dependencies]
 memmap2 = "0.9"
+qdlog = { path = "../../crates/qdlog" }
 

@@ -14,6 +14,7 @@
 //!
 //! Default output: <input without extension>_R.mp4 (same folder as the input).
 
+use qdlog::{size, SEP};
 use std::env;
 use std::error::Error;
 use std::fs::{self, File};
@@ -799,10 +800,10 @@ fn make_ftyp(head: &[u8]) -> Vec<u8> {
 fn run(input: &Path, output: &Path) -> R<()> {
     let mut f = File::open(input)?;
     let len = f.metadata()?.len();
-    println!("input : {} ({} bytes)", input.display(), len);
+    qdlog::head(None, &input.display().to_string(), len);
+    qdlog::step(1, 2, "SCAN");
 
     let (moov_off, moov_len, mut moov) = find_moov(&mut f, len)?;
-    println!("moov  : found at offset {} ({} bytes)", moov_off, moov_len);
     if moov.kids.iter().any(|k| k.typ == *b"mvex") {
         return Err("fragmented MP4 (mvex) is not supported".into());
     }
@@ -826,7 +827,7 @@ fn run(input: &Path, output: &Path) -> R<()> {
     for k in moov.kids.iter().filter(|k| k.typ == *b"trak") {
         tracks.push(parse_track(k)?);
     }
-    println!("tracks: {}", tracks.len());
+    qdlog::row("Found", &format!("moov @ 0x{:X} ({}){}{} tracks", moov_off, size(moov_len), SEP, tracks.len()));
 
     let head = read_at(&mut f, 0, len.min(256) as usize)?;
 
@@ -834,10 +835,10 @@ fn run(input: &Path, output: &Path) -> R<()> {
     let mut drops = vec![0usize; tracks.len()];
     let vi = tracks.iter().position(|t| &t.handler == b"vide" && t.nal_len > 0);
     match vi {
-        None => println!("video : no AVC/HEVC track, frame validation skipped"),
+        None => qdlog::note("no AVC/HEVC track, frame validation skipped"),
         Some(vi) => match first_good_sync(&mut f, &tracks[vi], moov_off)? {
-            None => println!("video : WARNING - no decodable sync frame found, keeping everything"),
-            Some(0) => println!("video : first frame is intact, nothing to trim"),
+            None => qdlog::warn("no decodable sync frame found, keeping everything"),
+            Some(0) => qdlog::note("first frame is intact, nothing to trim"),
             Some(g) => {
                 let dur = dur_first(&tracks[vi], g);
                 let vts = tracks[vi].ts as u128;
@@ -849,10 +850,13 @@ fn run(input: &Path, output: &Path) -> R<()> {
                         drops[i] = count_before(&tracks[i], lim).min(tracks[i].count);
                     }
                 }
-                println!(
-                    "video : first {} frames ({:.2} s) are undecodable -> dropped (audio/meta trimmed to match)",
-                    g,
-                    dur as f64 / tracks[vi].ts as f64
+                qdlog::row(
+                    "Skipped",
+                    &format!(
+                        "first {} frames ({:.2} s) undecodable, audio/meta trimmed to match",
+                        g,
+                        dur as f64 / tracks[vi].ts as f64
+                    ),
                 );
             }
         },
@@ -881,6 +885,8 @@ fn run(input: &Path, output: &Path) -> R<()> {
         return Err("sample data extends past moov (unsupported layout or truncated file)".into());
     }
     let plen = end - base;
+
+    qdlog::step(2, 2, "REBUILD");
 
     // --- new header layout
     let ftyp = make_ftyp(&head);
@@ -913,8 +919,10 @@ fn run(input: &Path, output: &Path) -> R<()> {
     let tail = valid_tail(&mut f, moov_off + moov_len, len)?;
     let junk = len.saturating_sub(moov_off + moov_len) - tail.len() as u64;
     if junk > 0 {
-        println!("tail  : discarding {} bytes of junk after the last valid box", junk);
+        qdlog::row("Skipped", &format!("{} (junk after the last valid box)", size(junk)));
     }
+
+    qdlog::row("Build", &format!("ftyp + {}-byte mdat header + moov at end", hl));
 
     // --- write output
     if let (Ok(a), Ok(b)) = (fs::canonicalize(input), fs::canonicalize(output)) {
@@ -927,9 +935,7 @@ fn run(input: &Path, output: &Path) -> R<()> {
         let _ = fs::remove_file(output);
         return Err(e);
     }
-    let out_len = fs::metadata(output)?.len();
-    println!("output: {} ({} bytes)", output.display(), out_len);
-    println!("done.");
+    qdlog::saved(&output.display().to_string(), 0.0);
     Ok(())
 }
 
@@ -959,21 +965,12 @@ fn write_output(
     f.seek(SeekFrom::Start(base))?;
     let mut buf = vec![0u8; 4 << 20];
     let mut left = plen;
-    let mut done = 0u64;
-    let mut last_pct = 101u64;
     while left > 0 {
         let n = left.min(buf.len() as u64) as usize;
         f.read_exact(&mut buf[..n])?;
         w.write_all(&buf[..n])?;
         left -= n as u64;
-        done += n as u64;
-        let pct = done * 100 / plen.max(1);
-        if pct != last_pct {
-            eprint!("\rcopying media data... {}%", pct);
-            last_pct = pct;
-        }
     }
-    eprintln!();
     w.write_all(moov_bytes)?;
     w.write_all(tail)?;
     w.flush()?;
@@ -1006,8 +1003,5 @@ fn main() {
     } else {
         input.with_file_name(&default_name)
     };
-    if let Err(e) = run(&input, &output) {
-        eprintln!("error: {}", e);
-        std::process::exit(1);
-    }
+    qdlog::run(|| run(&input, &output).map_err(|e| e.to_string()));
 }

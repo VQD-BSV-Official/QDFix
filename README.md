@@ -43,6 +43,8 @@ QDFix/
 ├── NOTICE.txt
 ├── .gitignore
 │
+├── crates/
+│   └── qdlog/              # Shared console log format (all tools)
 ├── assets/                 # Logo
 ├── apps/
 │   └── UI/                 # GUI >> QDFix.exe
@@ -52,7 +54,7 @@ QDFix/
 │   │   ├── Cargo.toml
 │   │   └── src/
 │   │       ├── main.rs        # Entry point, arguments (-vid, -aud, --2track), runs the steps
-│   │       ├── log.rs         # Logging, usage menu and error handling (English)
+│   │       ├── log.rs         # miss-moov specific log lines + usage (generic part: crates/qdlog)
 │   │       ├── util.rs        # Byte helpers, Src (file reading)
 │   │       ├── extract.rs     # Raw stream output: .h264/.h265/.m4v, .aac/.mp3/.amr/.awb/.pcm
 │   │       ├── mp4/

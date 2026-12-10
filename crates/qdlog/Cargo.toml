@@ -1,0 +1,5 @@
+[package]
+name = "qdlog"
+version.workspace = true
+edition = "2021"
+description = "Shared console log format for QDFix tools"

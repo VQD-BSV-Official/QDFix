@@ -2,6 +2,8 @@
 // Dựng lại moov cho DAT (mdat thô của Canon có các khối "repi") từ moov của file tham chiếu.
 use std::{env, fs::File, io::{self, BufWriter, Read, Seek, SeekFrom, Write}, path::Path, process::exit};
 
+use qdlog::SEP;
+
 type R<T> = io::Result<T>;
 const MAXG: u64 = 256; // khoảng đệm tối đa giữa 2 frame
 
@@ -80,7 +82,7 @@ fn read_ref(p: &str) -> R<(Vec<u8>, B)> {
         }
         o += s;
     }
-    match (ftyp, moov) { (Some(a), Some(b)) => Ok((a, b)), _ => bad("REF thieu ftyp/moov") }
+    match (ftyp, moov) { (Some(a), Some(b)) => Ok((a, b)), _ => bad("reference has no ftyp/moov") }
 }
 
 // ---- quét DAT ----
@@ -269,16 +271,20 @@ fn run(a: &[String]) -> R<()> {
         let p = Path::new(&a[1]);
         p.with_file_name(format!("{}_R.mp4", p.file_stem().unwrap().to_string_lossy())).to_string_lossy().into_owned()
     });
-    let (ftyp, tpl) = read_ref(&a[0])?;
     let mut f = File::open(&a[1])?;
     let len = f.metadata()?.len();
+    qdlog::head(Some(&a[0]), &a[1], len);
+    qdlog::step(1, 2, "SCAN");
+    let (ftyp, tpl) = read_ref(&a[0])?;
     let mut h = [0u8; 16];
-    if rd(&mut f, 0, &mut h)? < 16 { return bad("DAT qua nho") }
+    if rd(&mut f, 0, &mut h)? < 16 { return bad("DAT too small") }
     let hdr = &h[4..8] == b"mdat";
     let pre = if hdr { 0 } else { 16 }; // DAT không có header mdat -> tự thêm
     let (tk, w) = scan(&mut f, len)?;
-    if tk[0].sz.is_empty() { return bad("khong tim thay frame video") }
-    if w > 0 { eprintln!("canh bao: {w} frame khong khop NAL, gia dinh khong co dem") }
+    if tk[0].sz.is_empty() { return bad("no video frames found") }
+    qdlog::row("Found", &format!("video {} fr{SEP}audio {} fr{SEP}tmcd {}", tk[0].sz.len(), tk[1].sz.len(), tk[2].sz.len()));
+    if w > 0 { qdlog::warn(&format!("{w} frames not aligned to NAL, assuming no counter")) }
+    qdlog::step(2, 2, "REPAIR");
     let base = ftyp.len() as u64 + build(&tpl, &tk, 0).len() as u64 + pre;
     let moov = build(&tpl, &tk, base);
     let mut o = BufWriter::with_capacity(1 << 20, File::create(&out)?);
@@ -294,12 +300,13 @@ fn run(a: &[String]) -> R<()> {
     f.seek(SeekFrom::Start(16))?;
     io::copy(&mut f, &mut o)?;
     o.flush()?;
-    eprintln!("{out}: video {} | audio {} | tmcd {}", tk[0].sz.len(), tk[1].sz.len(), tk[2].sz.len());
+    qdlog::row("Build", if hdr { "moov rebuilt from reference, mdat header kept" } else { "moov rebuilt from reference, mdat header added" });
+    qdlog::saved(&out, 0.0);
     Ok(())
 }
 
 fn main() {
     let a: Vec<String> = env::args().skip(1).collect();
     if a.len() < 2 || a.len() > 3 { eprintln!("dat-repair <good.mp4> <bad.dat> [out]"); exit(2) }
-    if let Err(e) = run(&a) { eprintln!("loi: {e}"); exit(1) }
+    qdlog::run(|| run(&a).map_err(|e| e.to_string()));
 }

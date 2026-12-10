@@ -1,4 +1,5 @@
 use memmap2::Mmap;
+use qdlog::SEP;
 use std::{collections::HashMap, env, fs::File, io::{BufWriter, Write}, path::Path};
 
 type R<T> = Result<T, String>;
@@ -155,12 +156,14 @@ fn tabs(n: usize, dl: u32, sz: &[u32], fx: u32, ch: &[(u64, usize)], ss: &[usize
 
 fn run() -> R<()> {
     let a: Vec<String> = env::args().collect();
-    if a.len() < 3 { return Err("rsv-repair.exe <good.mp4> <bad.rsv> [out]".into()) }
+    if a.len() < 3 { eprintln!("rsv-repair <good.mp4> <bad.rsv> [out]"); std::process::exit(2) }
     let out = a.get(3).cloned().unwrap_or_else(|| format!("{}_R.mp4", Path::new(&a[2]).with_extension("").display()));
     let (gm, bm) = (mm(&a[1])?, mm(&a[2])?);
     let (g, bd) = (&gm[..], &bm[..]);
+    qdlog::head(Some(&a[1]), &a[2], bd.len() as u64);
+    qdlog::step(1, 2, "ANALYZE REFERENCE");
     let gb = boxes(g, 0, g.len());
-    let moov = *gb.iter().find(|b| &b.t == b"moov").ok_or("good: không có moov")?;
+    let moov = *gb.iter().find(|b| &b.t == b"moov").ok_or("good: no moov")?;
 
     // phân tích file tham chiếu
     let mut tk: Vec<Tk> = vec![];
@@ -184,22 +187,24 @@ fn run() -> R<()> {
         if let Some(t) = f() { if !tk.iter().any(|x| x.k == t.k) { tk.push(t) } }
     }
     let get = |k| tk.iter().find(|t| t.k == k);
-    let (v, au, rt) = (get(0).ok_or("good: thiếu track video")?, get(1), get(2));
+    let (v, au, rt) = (get(0).ok_or("good: no video track")?, get(1), get(2));
     let sp = (|| {
         let sd = sub(g, sub(g, sub(g, sub(g, v.b, b"mdia")?, b"minf")?, b"stbl")?, b"stsd")?;
         let s = &g[sd.p..sd.e];
         let c = &s[s.windows(4).position(|x| x == b"avcC")? + 4..];
         sps(&c[8..8 + u16::from_be_bytes([c[6], c[7]]) as usize])
     })();
+    qdlog::row("Format", &format!("tracks: video{}{}", au.map_or("", |_| " | audio"), rt.map_or("", |_| " | rtmd")));
     let sig = rt.map(|r| &g[r.co..r.co + 8]);
     let rs = rt.map_or(0, |r| r.ss as usize);
     let asz = au.map_or(4, |t| t.ss as usize).max(1);
 
     // quét file hỏng
+    qdlog::step(2, 2, "REPAIR");
     let n = bd.len();
     let top = boxes(bd, 0, n);
     let p0 = if n > 8 && &bd[4..8] == b"ftyp" { top.iter().find(|b| &b.t == b"mdat").map_or(0, |b| b.p) } else { 0 };
-    let ps = next(bd, p0, sig).ok_or("bad: không tìm thấy dữ liệu (rtmd/AUD)")?;
+    let ps = next(bd, p0, sig).ok_or("bad: no frame data found (rtmd/AUD)")?;
     let (mut p, mut end) = (ps, ps);
     let (mut fr, mut vc, mut ac, mut rc) = (vec![], vec![], vec![], vec![]);
     loop {
@@ -224,7 +229,9 @@ fn run() -> R<()> {
         p = nx;
     }
     let nfr = fr.len();
-    if nfr == 0 { return Err("bad: không có frame nào".into()) }
+    if nfr == 0 { return Err("bad: no frames found".into()) }
+    qdlog::row("Found", &format!("video {nfr} fr{SEP}audio {} fr", ac.iter().map(|c| c.1).sum::<usize>()));
+    if end < n { qdlog::row("Skipped", &format!("{} @ 0x{:X} (unparsed tail)", qdlog::size((n - end) as u64), end)) }
 
     // ctts từ POC (B-frame)
     let (mut ct, mut k) = (vec![], 0usize);
@@ -255,7 +262,7 @@ fn run() -> R<()> {
     let base = |x: usize| (x - ps) as u64;
     let hl: usize = gb.iter().take_while(|b| &b.t != b"mdat").filter(|b| &b.t != b"moov").map(|b| b.e - b.s).sum();
     let off = |x: usize| hl as u64 + 16 + base(x);
-    let mts = r32(&g[sub(g, moov, b"mvhd").ok_or("good: thiếu mvhd")?.p + if g[sub(g, moov, b"mvhd").unwrap().p] == 1 { 20 } else { 12 }..]) as u64;
+    let mts = r32(&g[sub(g, moov, b"mvhd").ok_or("good: no mvhd")?.p + if g[sub(g, moov, b"mvhd").unwrap().p] == 1 { 20 } else { 12 }..]) as u64;
     let mut t: HashMap<usize, (Vec<u8>, u64, u64, Option<Vec<u8>>)> = HashMap::new();
     let ch = |c: &[(usize, usize)]| c.iter().map(|&(o, n)| (off(o), n)).collect::<Vec<_>>();
     let ss: Vec<usize> = (0..nfr).filter(|&i| fr[i].sync).collect();
@@ -323,8 +330,9 @@ fn run() -> R<()> {
     wr(&(16 + (end - ps) as u64).to_be_bytes())?;
     wr(&bd[ps..end])?;
     wr(&mo)?;
-    eprintln!("{out}: {nfr} frame, B-shift {k}, audio {} chunk", ac.len());
+    qdlog::row("Build", &format!("moov rebuilt from reference{}", if k > 0 { format!("{SEP}B-frame shift {k}") } else { String::new() }));
+    qdlog::saved(&out, 0.0);
     Ok(())
 }
 
-fn main() { if let Err(e) = run() { eprintln!("Lỗi: {e}"); std::process::exit(1) } }
+fn main() { qdlog::run(run) }

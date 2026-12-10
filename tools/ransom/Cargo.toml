@@ -5,6 +5,9 @@ build = "../../build.rs"
 edition = "2021"
 description = "Rebuild MP4 files whose head (ftyp/mdat header) is missing or overwritten but whose moov atom survived"
 
+[dependencies]
+qdlog = { path = "../../crates/qdlog" }
+
 [build-dependencies]
 winres = "0.1"
 
