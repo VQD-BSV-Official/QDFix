@@ -29,6 +29,11 @@
   <img src="./assets/QDFix2-No.png" width="79">
 </p>
 
+<p align="center">
+  <img src="./assets/mockup.png" width="500">
+</p>
+
+
 ```
 QDFix/
 │
