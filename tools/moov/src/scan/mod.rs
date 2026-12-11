@@ -92,6 +92,9 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
     let mut asz: Vec<u32> = Vec::new();
 
     loop {
+        if max_items == 0 {
+            qdlog::progress(p - start, end - start);
+        }
         if p >= end {
             flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
             break;

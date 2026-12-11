@@ -1,0 +1,13 @@
+[package]
+name = "analyze"
+version.workspace = true
+build = "../../build.rs"
+edition = "2021"
+description = "Deep MP4/MOV analyzer: box tree, tracks, sample tables, NAL structure"
+
+[dependencies]
+qdlog = { path = "../../crates/qdlog" }
+qdcore = { path = "../../crates/qdcore" }
+
+[build-dependencies]
+winres = "0.1"

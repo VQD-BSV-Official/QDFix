@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/qdlog", "crates/qdcore", "apps/UI", "tools/moov", "tools/ransom", "tools/dat", "tools/mxf", "tools/rsv", "tools/wav"]
+members = ["crates/qdlog", "crates/qdcore", "apps/UI", "tools/moov", "tools/analyze", "tools/ransom", "tools/dat", "tools/mxf", "tools/rsv", "tools/wav"]
 
 [workspace.package]
-version = "1.0.4"
+version = "1.0.5"
 
 
 [profile.release]

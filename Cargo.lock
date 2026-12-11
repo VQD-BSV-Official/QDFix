@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "QDFix"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "eframe",
  "image",
@@ -136,6 +136,15 @@ dependencies = [
  "serde",
  "version_check",
  "zerocopy",
+]
+
+[[package]]
+name = "analyze"
+version = "1.0.5"
+dependencies = [
+ "qdcore",
+ "qdlog",
+ "winres",
 ]
 
 [[package]]
@@ -796,7 +805,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "dat-repair"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "qdcore",
  "qdlog",
@@ -1845,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "miss-moov"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "qdcore",
  "qdlog",
@@ -1864,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "mxf-repair"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "qdcore",
  "qdlog",
@@ -2475,11 +2484,11 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qdcore"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "qdlog"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "quick-xml"
@@ -2547,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "ransom-repair"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "qdcore",
  "qdlog",
@@ -2617,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "rsv-repair"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "memmap2",
  "qdcore",
@@ -3317,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "wav-repair"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "qdcore",
  "qdlog",

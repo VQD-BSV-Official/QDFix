@@ -64,6 +64,23 @@ pub fn saved(path: &str, secs: f64) {
     row("Saved", &format!("{}  ({})", path, d));
 }
 
+/// Tiến trình theo byte: in `@P <done> <total>` mỗi khi số nguyên % đổi (tối đa ~100 dòng).
+/// Dòng bắt đầu bằng `@` là dữ liệu cho UI, không hiện trong log.
+pub fn progress(done: u64, total: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let done = done.min(total);
+    let pct = if total == 0 { 0 } else { done * 100 / total };
+    if LAST.swap(pct, Relaxed) != pct {
+        println!("@P {} {}", done, total);
+    }
+}
+
+/// Dòng tóm tắt một dòng cho UI: `@S ok|bad <text>`.
+pub fn summary(ok: bool, text: &str) {
+    println!("@S {} {}", if ok { "ok" } else { "bad" }, text);
+}
+
 pub fn error(msg: &str) {
     println!();
     row("Failed", msg);
