@@ -1,6 +1,6 @@
 fn main() {
     let mut res = winres::WindowsResource::new();
-
+    res.set_icon("./assets/QDFix.ico");
 
     res.set("FileDescription", "Video Repair Tool");
     res.set("ProductName", "QDFix");
