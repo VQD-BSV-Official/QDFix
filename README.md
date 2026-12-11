@@ -72,6 +72,7 @@ QDFix/
 │   │           ├── moov.rs        # Build stbl/moov
 │   │           └── output.rs      # Layout selection and file writing
 │   │
+│   ├── analyze/            # Deep MP4/MOV analyzer (box tree, tracks, checks) >> analyze.exe
 │   ├── ransom/             # Ransomware Repair (have atom `moov`) >> ransom-repair.exe
 │   ├── dat/                # DAT Repair >> dat-repair.exe
 │   ├── mxf/                # MXF Repair >> mxf-repair.exe
