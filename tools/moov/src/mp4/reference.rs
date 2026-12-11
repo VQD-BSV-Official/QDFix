@@ -19,6 +19,10 @@ pub struct Vb {
     pub v3: u8,
     pub lead: Option<[u8; 3]>, // khung đầu tiên khác thường (vd. libfaac: FIL chứa tên bộ mã hoá)
     pub strong: bool,
+    // Chế độ "tập tiền tố" (AAC, khi cả hai mặt nạ đều yếu): vài giá trị 2 byte đầu thực tế gặp.
+    pub set: [u16; 8],
+    pub ns: u8, // 0: mặt nạ bit; 1..=8: tập tiền tố; 255: chỉ dựa vào parser AAC
+    pub sf: u8, // sampling_frequency_index từ ASC (0xFF: không rõ) -> bật parser AAC trong vbr_run
 }
 
 /// Mẫu kích thước cố định của track phụ (vd. text) xen kẽ trong mdat.
@@ -121,6 +125,34 @@ pub fn learn_sig(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32]) -> Option<Vec<(u
     Some((0..n).filter(|&j| keep[j]).take(32).map(|j| (j as u16, first[j])).collect())
 }
 
+/// AAC: byte đầu cố định nhưng byte 2 (global_gain...) chỉ nhận vài giá trị rời rạc -> mặt nạ bit yếu.
+/// Học tập các tiền tố 2 byte (bỏ khung đầu); chọn lọc hơn mặt nạ vì chỉ chấp nhận đúng các giá trị đã thấy.
+pub fn learn_set(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32]) -> Option<([u16; 8], u8, Option<[u8; 3]>)> {
+    let offs = sample_offs(stbl, sizes)?;
+    let mut set = [0u16; 8];
+    let (mut ns, mut lead, mut n) = (0usize, None, 0);
+    for (i, (&off, &sz)) in offs.iter().zip(sizes).enumerate() {
+        let mut h = [0u8; 3];
+        if sz < 3 || !src.read_at(off, &mut h) {
+            continue;
+        }
+        if i == 0 {
+            lead = Some(h);
+            continue;
+        }
+        n += 1;
+        let k = (h[0] as u16) << 8 | h[1] as u16;
+        if !set[..ns].contains(&k) {
+            if ns == 8 {
+                return None;
+            }
+            set[ns] = k;
+            ns += 1;
+        }
+    }
+    (n >= 8).then_some((set, ns as u8, lead))
+}
+
 /// AAC: khung đầu tiên thường khác hẳn các khung sau (vd. libfaac chèn phần tử FIL chứa chuỗi tên bộ mã hoá)
 /// nên mặt nạ 2 byte tính trên mọi khung chỉ còn vài bit. Ở đây học mặt nạ 3 byte trên các khung còn lại
 /// (bỏ khung đầu); nếu khung đầu không khớp thì giữ nguyên 3 byte của nó làm "lead".
@@ -156,14 +188,63 @@ pub fn learn_heads3(
     Some(([m[0], m[1]], [v[0], v[1]], m[2], v[2], lead))
 }
 
-pub fn learn_vbr(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32], codec: &[u8; 4]) -> Option<Vb> {
+/// sampling_frequency_index của AAC-LC/Main từ AudioSpecificConfig trong esds (0xFF: không có/không hỗ trợ).
+fn asc_sf(stsd: &[u8]) -> u8 {
+    let Some(i) = stsd.windows(4).position(|w| w == b"esds") else { return 0xFF };
+    let mut p = i + 8;
+    while let Some(&tag) = stsd.get(p) {
+        p += 1;
+        let mut len = 0usize;
+        for _ in 0..4 {
+            let Some(&b) = stsd.get(p) else { return 0xFF };
+            p += 1;
+            len = len << 7 | (b & 0x7F) as usize;
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        match tag {
+            3 => p += 3,
+            4 => {
+                if stsd.get(p) != Some(&0x40) {
+                    return 0xFF; // không phải MPEG-4 AAC
+                }
+                p += 13
+            }
+            5 => {
+                return match stsd.get(p..p + 2) {
+                    Some(&[a, b]) if matches!(a >> 3, 1 | 2) && ((a & 7) << 1 | b >> 7) < 13 => (a & 7) << 1 | b >> 7,
+                    _ => 0xFF,
+                }
+            }
+            _ => p += len,
+        }
+    }
+    0xFF
+}
+
+pub fn learn_vbr(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32], codec: &[u8; 4], sf: u8) -> Option<Vb> {
     // Cách cũ trước; chỉ khi nó thất bại (mặt nạ quá yếu) và codec là AAC mới dùng cách mới.
+    let (mut set, mut ns) = ([0u16; 8], 0u8);
     let (m, v, m3, v3, lead, strong) = match learn_heads(src, stbl, sizes, None) {
         Some((m, v)) => (m, v, 0u8, 0u8, None, false),
-        None if codec == b"mp4a" => {
-            let (m, v, m3, v3, lead) = learn_heads3(src, stbl, sizes)?;
-            (m, v, m3, v3, lead, true)
-        }
+        None if codec == b"mp4a" => match learn_heads3(src, stbl, sizes) {
+            Some((m, v, m3, v3, lead)) => (m, v, m3, v3, lead, true),
+            None => {
+                match learn_set(src, stbl, sizes) {
+                    Some((st, n, lead)) => {
+                        (set, ns) = (st, n);
+                        ([0; 2], [0; 2], 0, 0, lead, false)
+                    }
+                    // không học được đầu khung: để parser AAC tự cắt khung
+                    None if sf < 13 => {
+                        ns = 255;
+                        ([0; 2], [0; 2], 0, 0, None, false)
+                    }
+                    None => return None,
+                }
+            }
+        },
         None => return None,
     };
     let mut s = sizes.to_vec();
@@ -176,7 +257,7 @@ pub fn learn_vbr(src: &Src, stbl: &[BoxRef<'_>], sizes: &[u32], codec: &[u8; 4])
             mode = x;
         }
     }
-    Some(Vb { lo: (s[0] as usize * 3 / 4).max(8), hi: s[s.len() - 1] as usize * 3 / 2, mode: mode as usize, m, v, aac: codec == b"mp4a", m3, v3, lead, strong })
+    Some(Vb { lo: (s[0] as usize * 3 / 4).max(8), hi: s[s.len() - 1] as usize * 3 / 2, mode: mode as usize, m, v, aac: codec == b"mp4a", m3, v3, lead, strong, set, ns, sf })
 }
 
 pub fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
@@ -265,7 +346,7 @@ pub fn parse_ref_track(src: &Src, trak: &[u8]) -> Option<RefTrack> {
     let (mut vb, mut fx) = (None, None);
     if let (Some(sz), true) = (&sizes, k > 1) {
         if &kind == b"soun" && const_size == 0 {
-            vb = learn_vbr(src, &stbl, sz, &codec);
+            vb = learn_vbr(src, &stbl, sz, &codec, asc_sf(&stsd));
         } else if &kind != b"vide" && &kind != b"soun" {
             // cỡ mẫu phổ biến nhất (phải lặp lại ít nhất 2 lần)
             let mut srt = sz.clone();
