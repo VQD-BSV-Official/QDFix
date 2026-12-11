@@ -51,6 +51,14 @@ pub fn skip_fx(src: &Src, cfg: &Cfg, p: u64, end: u64) -> Option<u64> {
 // ── audio VBR ──
 
 pub fn head_ok(v: &Vb, h: &[u8]) -> bool {
+    if v.ns == 255 {
+        // chỉ có parser AAC: kiểm tra yếu id phần tử đầu (SCE/CPE/LFE/DSE/FIL)
+        return h.first().map_or(false, |b| matches!(b >> 5, 0 | 1 | 3 | 4 | 6));
+    }
+    if v.ns > 0 {
+        let k = h.len() >= 2 && v.set[..v.ns as usize].contains(&((h[0] as u16) << 8 | h[1] as u16));
+        return k || matches!(v.lead, Some(l) if h.len() >= 3 && h[..3] == l[..]);
+    }
     // m3 = 0 (cách học cũ): byte thứ 3 không bị kiểm tra, lead = None -> hành vi y như trước.
     if h.len() >= 2
         && (h[0] ^ v.v[0]) & v.m[0] == 0
@@ -86,6 +94,54 @@ pub fn chain_ok(src: &Src, cfg: &Cfg, mut q: u64, end: u64) -> bool {
     true
 }
 
+/// Đoạn khung AAC liên tiếp tại p, cắt bằng parser cú pháp. None: cú pháp sai -> dùng cách học đầu khung.
+fn parse_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32>> {
+    let (sf, l) = (v.sf as usize, cfg.len_size);
+    let avail = end.checked_sub(p)?;
+    let mut cap = avail.min(v.hi as u64 * 48);
+    loop {
+        let d = src.vec_at(p, cap as usize)?;
+        let (mut out, mut st) = (Vec::new(), 0usize);
+        let stop = loop {
+            if st == d.len() {
+                break cap == avail; // hết dữ liệu đúng ranh giới khung
+            }
+            if st > 0 {
+                let fxh = cfg.fx.iter().any(|f| (d[st] ^ f.v[0]) & f.m[0] == 0);
+                if nal_head_ok(cfg, d.get(st + l..).unwrap_or(&[])) || fxh {
+                    let a = p + st as u64;
+                    if chain_ok(src, cfg, a, end) || skip_fx(src, cfg, a, end).map_or(false, |r| plaus0(src, cfg, r, end)) {
+                        break true;
+                    }
+                }
+            }
+            match super::aac_parse::frame_len(&d[st..], sf) {
+                Some(n) => {
+                    out.push(n as u32);
+                    st += n;
+                }
+                None => break false,
+            }
+        };
+        if stop {
+            return Some(out).filter(|o| !o.is_empty());
+        }
+        let rest = d.len() - st;
+        if cap < avail {
+            if rest > v.hi * 2 {
+                return None; // lỗi cú pháp thật, không phải do cửa sổ ngắn
+            }
+            if cap < 16 << 20 {
+                cap = (cap * 4).min(avail).min(16 << 20);
+                continue;
+            }
+            return None;
+        }
+        // cuối dữ liệu bị cắt giữa khung: bỏ khung dở
+        return (!out.is_empty() && rest <= v.hi).then_some(out);
+    }
+}
+
 /// Đoạn khung audio VBR liên tiếp bắt đầu tại p. Điểm cuối đoạn = chỗ bắt đầu NAL video / mẫu track phụ
 /// hợp lệ (hoặc hết dữ liệu); biên khung bên trong chọn bằng DP: ứng viên = đầu khung khớp mặt nạ học được
 /// (+ END của AAC), chi phí thấp nhất khi cỡ khung bằng giá trị phổ biến của tham chiếu.
@@ -94,6 +150,12 @@ pub fn vbr_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32
     let hn = (end.saturating_sub(p) as usize).min(3);
     if hn < 2 || !src.read_at(p, &mut h[..hn]) || !head_ok(v, &h[..hn]) {
         return None;
+    }
+    // AAC có parser: cắt khung theo cú pháp, điểm kết thúc đoạn chỉ xét tại ranh giới khung thật.
+    if v.sf < 13 {
+        if let Some(o) = parse_run(src, cfg, v, p, end) {
+            return Some(o);
+        }
     }
     let avail = end - p;
     let l = cfg.len_size;

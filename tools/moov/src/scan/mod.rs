@@ -1,5 +1,7 @@
 //! Quét dữ liệu mdat của file hỏng và gom thành mẫu/chunk.
 
+pub mod aac_parse;
+mod aac_tab;
 pub mod audio;
 pub mod locate;
 pub mod video;
