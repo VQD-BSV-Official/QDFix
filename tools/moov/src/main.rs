@@ -1,6 +1,7 @@
 //! miss-moov: khôi phục MP4 (H.264 / H.265 / MPEG-4) bị mất moov/ftyp hoặc bị cắt cụt bằng file tham chiếu cùng thiết bị.
 //!
-//! Cách dùng: miss-moov <good.mp4> <bad.mp4> [-vid] [-aud] [--2track]
+//! Cách dùng: miss-moov <good.mp4 | profile.qdp> <bad.mp4> [-vid] [-aud] [--2track]
+//!           (profile.qdp tạo bằng mkprofile.py, dùng thay file tham chiếu)
 //!
 //! Các bước:
 //!  1. mp4::reference  - học cấu hình từ file tham chiếu
@@ -23,6 +24,7 @@ use std::process;
 
 use build::moov::{durs_rle, NewTrack};
 use build::output;
+use mp4::profile;
 use mp4::reference::{analyze_ref, RefTrack};
 use qdcore::io::{check_output, default_out};
 use util::{Res, Src};
@@ -57,8 +59,9 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
     let bsrc = Src::open(bad)?;
     log::head(good, bad, bsrc.len);
 
-    log::step(1, "ANALYZE REFERENCE");
-    let ri = analyze_ref(&rsrc)?;
+    let is_qdp = profile::is_profile(&rsrc);
+    log::step(1, if is_qdp { "LOAD PROFILE" } else { "ANALYZE REFERENCE" });
+    let ri = if is_qdp { profile::load(&rsrc)? } else { analyze_ref(&rsrc)? };
     let cfg = scan::Cfg::from_ref(&ri);
     log::reference(&ri);
 
