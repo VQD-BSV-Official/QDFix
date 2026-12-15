@@ -3,13 +3,14 @@
 pub mod aac_parse;
 mod aac_tab;
 pub mod audio;
+pub mod fps;
 pub mod locate;
 pub mod video;
 
 use crate::mp4::reference::{Fx, RefInfo, Vb};
 use crate::util::Src;
-use audio::{audio_ok, skip_fx, vbr_run};
-use video::{nal_at, vhead, vop, Nal};
+use audio::{aac_parse_run, audio_ok, skip_fx, vbr_run};
+use video::{nal_at, nal_head_ok, vhead, vop, Nal};
 
 pub struct Cfg {
     pub len_size: usize,
@@ -60,6 +61,8 @@ pub struct Scan {
     pub last_good: u64,
     pub audio_n: u64,
     pub asz: Vec<u32>, // kích thước từng khung audio VBR
+    pub gaps: u32,     // số lần bỏ qua vùng dữ liệu hỏng để quét tiếp
+    pub skipped: u64,  // tổng byte đã bỏ qua trong các vùng đó
 }
 
 pub fn flush(
@@ -90,6 +93,7 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
     let mut last_good = start;
     let mut audio_n = 0u64;
     let mut asz: Vec<u32> = Vec::new();
+    let (mut gaps, mut skipped) = (0u32, 0u64);
 
     loop {
         if max_items == 0 {
@@ -157,7 +161,7 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
             items += 1;
             last_good = p;
             audio_n += 1;
-        } else if let Some(sz) = cfg.vb.as_ref().and_then(|v| vbr_run(src, cfg, v, p, end)) {
+        } else if let Some(sz) = cfg.vb.as_ref().and_then(|v| vbr_run(src, cfg, v, p, end).or_else(|| aac_parse_run(src, cfg, v, p, end))) {
             flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
             if mode != 2 {
                 chunks.push(Chunk { video: false, off: p, count: 0 });
@@ -183,10 +187,66 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
                 }
             }
             flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
+            // Gặp vùng không đọc được giữa file: tìm điểm đồng bộ kế tiếp và quét tiếp thay vì dừng hẳn.
+            if let Some(q) = Some(max_items == 0).filter(|&b| b).and_then(|_| resync(src, cfg, p, end)) {
+                gaps += 1;
+                skipped += q - p;
+                p = q;
+                mode = 0;
+                continue;
+            }
             break;
         }
     }
-    Scan { vs, chunks, items, last_good, audio_n, asz }
+    Scan { vs, chunks, items, last_good, audio_n, asz, gaps, skipped }
+}
+
+/// Tối đa vùng được phép bỏ qua trong một lần đồng bộ lại.
+const RESYNC_MAX: u64 = 64 << 20;
+
+/// Ba NAL video hợp lệ liên tiếp từ q (hoặc NAL cuối cùng chạm đúng `end`); NAL đầu phải mở đầu một khung.
+fn nals_chain(src: &Src, cfg: &Cfg, mut q: u64, end: u64) -> bool {
+    for i in 0..3 {
+        if q == end {
+            return i > 0;
+        }
+        match nal_at(src, q, end, cfg) {
+            Nal::Ok { len, typ, fm0 } => {
+                if i == 0 && (typ == 1 || typ == 5) && !fm0 {
+                    return false;
+                }
+                q += cfg.len_size as u64 + len;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Tìm vị trí video hợp lệ đầu tiên sau `p` (cách tối đa RESYNC_MAX byte).
+fn resync(src: &Src, cfg: &Cfg, p: u64, end: u64) -> Option<u64> {
+    if cfg.mp4v {
+        return None;
+    }
+    const BS: u64 = 1 << 20;
+    let l = cfg.len_size;
+    let lim = end.min(p.saturating_add(RESYNC_MAX));
+    let mut off = p + 1;
+    while off + l as u64 + 2 <= lim {
+        let n = (lim - off).min(BS + 64) as usize;
+        let buf = src.vec_at(off, n)?;
+        let top = (BS as usize).min(n.saturating_sub(l + 2));
+        for i in 0..top {
+            if buf[i] == 0 && nal_head_ok(cfg, &buf[i + l..]) {
+                let q = off + i as u64;
+                if nals_chain(src, cfg, q, end) {
+                    return Some(q);
+                }
+            }
+        }
+        off += BS;
+    }
+    None
 }
 
 /// Khung audio (offset, kích thước) của từng đoạn audio liên tiếp, theo thứ tự trong file.

@@ -86,6 +86,15 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
         log::summary(&rec);
         return Err("no output file created".into());
     }
+    // fps thật từ file hỏng (nếu khác profile thì dùng fps phát hiện được)
+    let mut ri = ri;
+    let prof_fps = ri.vide.count as f64 * ri.vide.media_ts as f64 / ri.vide.dur as f64;
+    if let Some(f) = ri.soun.as_ref().and_then(|a| scan::fps::detect(&sc, a)) {
+        if (f - prof_fps).abs() / f > 0.005 {
+            log::note(&format!("fps detected {:.3} (profile {:.3}): using detected value", f, prof_fps));
+            scan::fps::apply(&mut ri.vide, f);
+        }
+    }
     let (vdurs, vmd) = durs_rle(nv, &ri.vide);
     rec.vid = log::secs(vmd, ri.vide.media_ts);
     if raw {
@@ -135,6 +144,9 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
         .collect();
 
     log::summary(&rec);
+    if sc.gaps > 0 {
+        log::note(&format!("resynced {} time(s), skipped {} unreadable bytes inside the data", sc.gaps, sc.skipped));
+    }
     if !two && !ats.is_empty() && ri.soun2.is_some() {
         log::note("reference has 2 audio tracks; add --2track if the audio comes out 2x too long");
     }
