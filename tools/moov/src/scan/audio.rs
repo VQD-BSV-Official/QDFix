@@ -95,7 +95,7 @@ pub fn chain_ok(src: &Src, cfg: &Cfg, mut q: u64, end: u64) -> bool {
 }
 
 /// Đoạn khung AAC liên tiếp tại p, cắt bằng parser cú pháp. None: cú pháp sai -> dùng cách học đầu khung.
-fn parse_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32>> {
+pub fn parse_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32>> {
     let (sf, l) = (v.sf as usize, cfg.len_size);
     let avail = end.checked_sub(p)?;
     let mut cap = avail.min(v.hi as u64 * 48);
@@ -258,6 +258,22 @@ pub fn vbr_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32
     }
     out.reverse();
     Some(out).filter(|o| !o.is_empty())
+}
+
+/// Dự phòng cho AAC: mặt nạ đầu khung học từ tham chiếu có thể quá chặt (max_sfb / window_shape đổi theo
+/// nội dung âm thanh) nên khung audio hợp lệ vẫn bị từ chối. Ở đây chỉ kiểm tra loại phần tử đầu rồi để
+/// parser cú pháp AAC quyết định (parser sai cú pháp thì trả None, không đoán).
+pub fn aac_parse_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32>> {
+    if !v.aac || v.sf >= 13 {
+        return None;
+    }
+    let mut w = *v;
+    w.ns = 255;
+    let mut h = [0u8; 1];
+    if !src.read_at(p, &mut h) || !head_ok(&w, &h) {
+        return None;
+    }
+    parse_run(src, cfg, &w, p, end)
 }
 
 pub fn audio_ok(src: &Src, cfg: &Cfg, p: u64, end: u64) -> bool {

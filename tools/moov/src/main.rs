@@ -1,6 +1,7 @@
 //! miss-moov: khôi phục MP4 (H.264 / H.265 / MPEG-4) bị mất moov/ftyp hoặc bị cắt cụt bằng file tham chiếu cùng thiết bị.
 //!
-//! Cách dùng: miss-moov <good.mp4> <bad.mp4> [-vid] [-aud] [--2track]
+//! Cách dùng: miss-moov <good.mp4 | profile.qdp> <bad.mp4> [-vid] [-aud] [--2track]
+//!           (profile.qdp tạo bằng mkprofile.py, dùng thay file tham chiếu)
 //!
 //! Các bước:
 //!  1. mp4::reference  - học cấu hình từ file tham chiếu
@@ -23,6 +24,7 @@ use std::process;
 
 use build::moov::{durs_rle, NewTrack};
 use build::output;
+use mp4::profile;
 use mp4::reference::{analyze_ref, RefTrack};
 use qdcore::io::{check_output, default_out};
 use util::{Res, Src};
@@ -57,8 +59,9 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
     let bsrc = Src::open(bad)?;
     log::head(good, bad, bsrc.len);
 
-    log::step(1, "ANALYZE REFERENCE");
-    let ri = analyze_ref(&rsrc)?;
+    let is_qdp = profile::is_profile(&rsrc);
+    log::step(1, if is_qdp { "LOAD PROFILE" } else { "ANALYZE REFERENCE" });
+    let ri = if is_qdp { profile::load(&rsrc)? } else { analyze_ref(&rsrc)? };
     let cfg = scan::Cfg::from_ref(&ri);
     log::reference(&ri);
 
@@ -82,6 +85,15 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
         rec.good = 0;
         log::summary(&rec);
         return Err("no output file created".into());
+    }
+    // fps thật từ file hỏng (nếu khác profile thì dùng fps phát hiện được)
+    let mut ri = ri;
+    let prof_fps = ri.vide.count as f64 * ri.vide.media_ts as f64 / ri.vide.dur as f64;
+    if let Some(f) = ri.soun.as_ref().and_then(|a| scan::fps::detect(&sc, a, if ri.soun2.is_some() { 2 } else { 1 })) {
+        if (f - prof_fps).abs() / f > 0.005 {
+            log::note(&format!("fps detected {:.3} (profile {:.3}): using detected value", f, prof_fps));
+            scan::fps::apply(&mut ri.vide, f);
+        }
     }
     let (vdurs, vmd) = durs_rle(nv, &ri.vide);
     rec.vid = log::secs(vmd, ri.vide.media_ts);
@@ -132,6 +144,9 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
         .collect();
 
     log::summary(&rec);
+    if sc.gaps > 0 {
+        log::note(&format!("resynced {} time(s), skipped {} unreadable bytes inside the data", sc.gaps, sc.skipped));
+    }
     if !two && !ats.is_empty() && ri.soun2.is_some() {
         log::note("reference has 2 audio tracks; add --2track if the audio comes out 2x too long");
     }

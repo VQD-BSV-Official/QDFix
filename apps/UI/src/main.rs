@@ -32,9 +32,9 @@ struct Tool {
 }
 
 const TOOLS: [Tool; 6] = [
-    Tool { label: "MP4, MOV, 3GP – missing moov", exe: "miss-moov.exe", reference: Ref::Required, ref_ext: &["mp4", "mov", "3gp"], bad_ext: &["mp4", "mov", "3gp"], raw_opts: true },
-    Tool { label: "DAT – Rebuild moov", exe: "dat-repair.exe", reference: Ref::Required, ref_ext: &["mp4"], bad_ext: &["dat"], raw_opts: false },
-    Tool { label: "RSV – Rebuild moov", exe: "rsv-repair.exe", reference: Ref::Required, ref_ext: &["mp4"], bad_ext: &["rsv"], raw_opts: false },
+    Tool { label: "MP4, MOV, 3GP – missing moov", exe: "miss-moov.exe", reference: Ref::Required, ref_ext: &["qdp", "mp4", "mov","3gp"], bad_ext: &["mp4", "mov","3gp"], raw_opts: true },
+    Tool { label: "DAT – Rebuild moov", exe: "dat-repair.exe", reference: Ref::Required, ref_ext: &["mp4", "mov"], bad_ext: &["dat", "mp4", "mov"], raw_opts: false },
+    Tool { label: "RSV – Rebuild moov", exe: "rsv-repair.exe", reference: Ref::Required, ref_ext: &["mp4", "mov"], bad_ext: &["rsv", "mp4", "mov"], raw_opts: false },
     Tool { label: "MXF – Repair structure", exe: "mxf-repair.exe", reference: Ref::Required, ref_ext: &["mxf"], bad_ext: &["mxf"], raw_opts: false },
     Tool { label: "WAV – Repair structure", exe: "wav-repair.exe", reference: Ref::Optional, ref_ext: &["wav"], bad_ext: &["wav"], raw_opts: false },
     Tool { label: "MP4 – Ransomware damage", exe: "ransom-repair.exe", reference: Ref::None, ref_ext: &[], bad_ext: &["mp4"], raw_opts: false },

@@ -1,6 +1,16 @@
+use std::{env, path::PathBuf};
+
 fn main() {
     let mut res = winres::WindowsResource::new();
-    // res.set_icon("./assets/QDFix.ico");
+
+    // Chỉ QDFix.exe (apps/UI) có icon; các tool khác giữ nguyên.
+    // Build script chạy với thư mục hiện tại = thư mục package (apps/UI), không phải gốc workspace,
+    // nên "./assets/QDFix.ico" không tìm thấy file. Tính đường dẫn từ CARGO_MANIFEST_DIR.
+    if env::var("CARGO_PKG_NAME").as_deref() == Ok("QDFix") {
+        let ico = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../assets/QDFix.ico");
+        println!("cargo:rerun-if-changed={}", ico.display());
+        res.set_icon(ico.to_str().expect("icon path"));
+    }
 
     res.set("FileDescription", "Video Repair Tool");
     res.set("ProductName", "QDFix");
@@ -10,4 +20,3 @@ fn main() {
 
     res.compile().expect("Resource compilation failed");
 }
-

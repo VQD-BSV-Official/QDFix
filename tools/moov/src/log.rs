@@ -133,8 +133,9 @@ pub fn warnings(r: &Rec) {
 
 pub fn usage() {
     eprintln!("miss-moov - <QDai.Dev08@gmail.com>\n");
-    eprintln!("Usage: miss-moov <good.mp4> <bad.mp4> [-vid] [-aud] [--2track]\n");
+    eprintln!("Usage: miss-moov <good.mp4 | profile.qdp> <bad.mp4> [-vid] [-aud] [--2track]\n");
     eprintln!("  good.mp4  intact file, same device/settings");
+    eprintln!("  .qdp      profile made by mkprofile.py, used instead of good.mp4");
     eprintln!("  bad.mp4   broken file (no moov / truncated)\n");
     eprintln!("Output (default: <bad>_R.mp4, a repaired MP4):");
     eprintln!("  -vid      extract raw video  -> <bad>_vid.<ext>");
@@ -147,6 +148,7 @@ pub fn usage() {
     eprintln!("  audio  AAC .aac | MP3 .mp3 | AMR .amr (WB: .awb) | PCM .pcm\n");
     eprintln!("Examples:");
     eprintln!("  miss-moov good.mp4 bad.mp4");
+    eprintln!("  miss-moov camera.qdp bad.mp4");
     eprintln!("  miss-moov good.mp4 bad.mp4 -vid -aud");
     eprintln!("  miss-moov good.mp4 bad.mp4 -aud --2track");
 }

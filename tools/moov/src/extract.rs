@@ -1,6 +1,7 @@
 //! Xuất luồng thô: video (.h264/.h265/.m4v) và audio (.aac/.mp3/.amr/.awb/.pcm).
 //! Không dựng moov, không chuyển mã: chỉ đóng gói lại mẫu đã quét được.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -34,13 +35,45 @@ fn create(path: &str) -> Res<BufWriter<File>> {
 
 // ───────────────────────── --2track ─────────────────────────
 
-/// Mỗi đoạn audio liên tiếp chia đôi: nửa đầu cho track 1, nửa sau cho track 2.
-pub fn split_halves(runs: &[Frames]) -> (Frames, Frames) {
-    let (mut a, mut b) = (Vec::new(), Vec::new());
+/// Số khung mỗi khối (của một track) trong một nhịp ghi: nửa độ dài phổ biến nhất của các đoạn audio.
+/// ShadowPlay: mỗi giây ghi [47 khung track 1][47 khung track 2] rồi mới tới video.
+fn block_len(runs: &[Frames]) -> usize {
+    let mut cnt: BTreeMap<usize, usize> = BTreeMap::new();
     for r in runs {
-        let h = r.len() / 2;
-        a.extend_from_slice(&r[..h]);
-        b.extend_from_slice(&r[h..]);
+        if r.len() >= 2 && r.len() % 2 == 0 {
+            *cnt.entry(r.len() / 2).or_insert(0) += 1;
+        }
+    }
+    cnt.into_iter().max_by_key(|&(k, n)| (n, k)).map_or(0, |(k, _)| k)
+}
+
+/// Mỗi đoạn audio liên tiếp chia đôi: nửa đầu cho track 1, nửa sau cho track 2.
+/// Nếu video xen giữa bị thiếu nên nhiều nhịp [A][B] dính liền thành một đoạn (vd. 188 = 4 x 47 khung),
+/// thì tách đoạn đó thành m cặp [A][B] rồi mới chia đôi từng cặp (chia đôi cả đoạn sẽ đưa lẫn khối của
+/// track 1 sang track 2 và ngược lại).
+pub fn split_halves(runs: &[Frames]) -> (Frames, Frames) {
+    let k = block_len(runs);
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    let (mut merged, mut odd) = (0usize, 0usize);
+    for (i, r) in runs.iter().enumerate() {
+        let m = if k > 0 { (r.len() as f64 / (2 * k) as f64).round() as usize } else { 1 };
+        let m = if m >= 2 && r.len() % m == 0 && (r.len() / m).abs_diff(2 * k) <= 4 { m } else { 1 };
+        if m > 1 {
+            merged += 1;
+        } else if k > 0 && r.len() != 2 * k && i > 0 && i + 1 < runs.len() {
+            odd += 1; // không phải [A][B] chuẩn: có thể lệch pha track, kiểm tra lại âm thanh
+        }
+        for pair in r.chunks((r.len() / m).max(1)) {
+            let h = pair.len() / 2;
+            a.extend_from_slice(&pair[..h]);
+            b.extend_from_slice(&pair[h..]);
+        }
+    }
+    if merged > 0 {
+        log::note(&format!("2 tracks: {} merged audio run(s) split into {}-frame blocks", merged, k));
+    }
+    if odd > 0 {
+        log::note(&format!("2 tracks: {} irregular audio run(s) (length != 2 x {}): check track sync", odd, k));
     }
     (a, b)
 }
@@ -420,4 +453,36 @@ pub fn run_raw(
         audio(bsrc, frames, rt, good, bad, *idx)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(n: usize, base: u64) -> Frames {
+        (0..n).map(|i| (base + i as u64, 1u32)).collect()
+    }
+    fn offs(f: &Frames) -> Vec<u64> {
+        f.iter().map(|x| x.0).collect()
+    }
+
+    #[test]
+    fn halves_regular() {
+        let runs = vec![run(98, 0), run(94, 1000), run(94, 2000), run(94, 3000)];
+        let (a, b) = split_halves(&runs);
+        assert_eq!((a.len(), b.len()), (49 + 47 * 3, 49 + 47 * 3));
+        assert_eq!(a[0].0, 0);
+        assert_eq!(b[0].0, 49);
+    }
+
+    #[test]
+    fn merged_run_is_split_in_blocks() {
+        // 188 khung = [A47][B47][A47][B47]: không được chia đôi thành 94 + 94
+        let runs = vec![run(94, 0), run(94, 1000), run(188, 5000), run(94, 9000), run(94, 10000)];
+        let (a, b) = split_halves(&runs);
+        let (ao, bo) = (offs(&a), offs(&b));
+        assert!(ao.contains(&5000) && ao.contains(&5046) && ao.contains(&5094) && ao.contains(&5140));
+        assert!(bo.contains(&5047) && bo.contains(&5093) && bo.contains(&5141) && bo.contains(&5187));
+        assert_eq!((a.len(), b.len()), (47 * 6, 47 * 6));
+    }
 }
