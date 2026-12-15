@@ -89,7 +89,7 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
     // fps thật từ file hỏng (nếu khác profile thì dùng fps phát hiện được)
     let mut ri = ri;
     let prof_fps = ri.vide.count as f64 * ri.vide.media_ts as f64 / ri.vide.dur as f64;
-    if let Some(f) = ri.soun.as_ref().and_then(|a| scan::fps::detect(&sc, a)) {
+    if let Some(f) = ri.soun.as_ref().and_then(|a| scan::fps::detect(&sc, a, if ri.soun2.is_some() { 2 } else { 1 })) {
         if (f - prof_fps).abs() / f > 0.005 {
             log::note(&format!("fps detected {:.3} (profile {:.3}): using detected value", f, prof_fps));
             scan::fps::apply(&mut ri.vide, f);

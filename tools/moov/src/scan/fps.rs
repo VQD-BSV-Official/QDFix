@@ -12,7 +12,8 @@ use crate::mp4::reference::RefTrack;
 const STD: [f64; 5] = [23.976, 25.0, 29.97, 50.0, 59.94];
 
 /// Trả về fps (đã làm tròn về giá trị chuẩn) hoặc None nếu chưa đủ dữ liệu / không khớp giá trị chuẩn nào.
-pub fn detect(sc: &Scan, audio: &RefTrack) -> Option<f64> {
+/// `tracks`: số track audio nằm trong mdat (2 audio xen kẽ thì số khung audio quét được gấp đôi thời lượng thật).
+pub fn detect(sc: &Scan, audio: &RefTrack, tracks: u64) -> Option<f64> {
     if audio.count == 0 || audio.dur == 0 || audio.media_ts == 0 {
         return None;
     }
@@ -24,7 +25,7 @@ pub fn detect(sc: &Scan, audio: &RefTrack) -> Option<f64> {
     let (first, last) = (idx[0], *idx.last()?);
     let v: u64 = sc.chunks[first..last].iter().filter(|c| c.video).map(|c| c.count as u64).sum();
     let a: u64 = sc.chunks[first..last].iter().filter(|c| !c.video).map(|c| c.count as u64).sum();
-    let secs = a as f64 * a_sec;
+    let secs = (a / tracks.max(1)) as f64 * a_sec;
     if secs < 2.0 || v < 20 {
         return None;
     }
