@@ -1,22 +1,21 @@
 ## ***Developed by Vũ Quang Đại / <QDai.Dev08@gmail.com>***
- > [!IMPORTANT]
+> [!IMPORTANT]
 > This software was built by me, at no cost and without outside support. Please respect the effort behind it.
 > **Do not copy the code and pass it off as your own**, e.g. by replacing **Author & Developed by: Vu Quang Dai** with your name. It is open source and you may modify it, but credit is required.
-
-- ✍️ ~99% hand-written; the remaining ~1% used AI only to simplify the code
-- ⏱️ Many mistakes and countless hours went into getting it right
-- 🎯 Planned to continue up to **v2.0.0**, then stop (limited funding, research is time-consuming)
+> - ✍️ ~99% hand-written; the remaining ~1% used AI only to simplify the code
+> -  ⏱️ Many mistakes and countless hours went into getting it right
+> - 🎯 Planned to continue up to **v2.0.0**, then stop (limited funding, research is time-consuming)
 
 ---
+> [!NOTE]
 **```Your device isn't listed, or your file can't be recovered? Help improve the tool:```**
+> - Open an **Issue** / **Pull Request** with the device model, codec, and the command you ran.
+> - Or **send the files by email** to **QDai.Dev08@gmail.com** with:
+> - `good.mp4`: an intact file from the same device and settings
+> - `bad.mp4`: the broken file (if it is large, the first part including the `mdat` start is enough)
+> - Device model, firmware, and the error output of `miss-moov`
 
-- Open an **Issue** / **Pull Request** with the device model, codec, and the command you ran.
-- Or **send the files by email** to **QDai.Dev08@gmail.com** with:
-  - `good.mp4`: an intact file from the same device and settings
-  - `bad.mp4`: the broken file (if it is large, the first part including the `mdat` start is enough)
-  - Device model, firmware, and the error output of `miss-moov`
 
-Files sent are used only for debugging and adding device support.
 
 ---
 ***If this project helps you, consider donating:***
@@ -138,4 +137,3 @@ QDFix/
     ├── analyze.py          # Deep MP4/MOV analyzer
     └── codec/              # aac.py, h264.py, h265.py
 ```
-
