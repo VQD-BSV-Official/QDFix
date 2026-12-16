@@ -1,12 +1,8 @@
 [package]
-name = "mxf-repair"
+name = "qd-mxf"
 version.workspace = true
 edition = "2021"
-build = "../../build.rs"
 
 [dependencies]
 qdlog = { path = "../../crates/qdlog" }
 qdcore = { path = "../../crates/qdcore" }
-
-[build-dependencies]
-winres = "0.1"
