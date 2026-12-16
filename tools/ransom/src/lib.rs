@@ -1,4 +1,4 @@
-//! ransom-repair <bad.mp4> [out]
+//! miss-moov --ransom <bad.mp4> [out]
 //!
 //! Repairs MP4 files whose head (ftyp / mdat header / first samples) is missing
 //! or overwritten, but whose `moov` atom is still intact.
@@ -17,7 +17,6 @@
 use qdcore::io::{be32, be64, check_output, copy_range, default_out, put32, read_vec};
 use qdcore::mp4;
 use qdlog::{size, SEP};
-use std::env;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -828,19 +827,10 @@ fn write_output(
     Ok(())
 }
 
-fn usage() {
-    eprintln!("ransom-repair <bad.mp4> [out]");
-}
-
-fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+pub fn cli(args: Vec<String>) {
     if args.is_empty() || args.len() > 2 {
-        usage();
+        eprintln!("Usage: miss-moov --ransom <bad.mp4> [out]");
         std::process::exit(2);
-    }
-    if args[0] == "-h" || args[0] == "--help" {
-        usage();
-        return;
     }
     let input = PathBuf::from(&args[0]);
     let default = default_out(&input, "mp4");

@@ -1,4 +1,4 @@
-//! mxf-repair <good.mxf> <bad.mxf> [out]
+//! Usage: miss-moov --mxf <good.mxf> <bad.mxf> [out]
 //!
 //! `good.mxf` is an intact file from the same source/settings. It supplies what the
 //! bad file cannot: header partition + metadata (when destroyed or empty), edit rate,
@@ -14,7 +14,6 @@
 //!
 //! It does NOT repair damaged essence payload (picture / sound bits).
 
-use std::env;
 use std::error::Error;
 use std::fmt::Display;
 use std::fs::File;
@@ -514,12 +513,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 // ───────────────────────────── Main logic ─────────────────────────────
 
-fn run() -> Res<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() < 2 || args.iter().any(|a| a == "-h" || a == "--help") {
-        eprintln!("mxf-repair <good.mxf> <bad.mxf> [out]");
-        std::process::exit(if args.len() < 2 { 2 } else { 0 });
-    }
+fn run(args: &[String]) -> Res<()> {
     let good = PathBuf::from(&args[0]);
     let inp = PathBuf::from(&args[1]);
     let out = args.get(2).map(PathBuf::from).unwrap_or_else(|| default_out(&inp, "mxf"));
@@ -840,6 +834,6 @@ fn run() -> Res<()> {
     Ok(())
 }
 
-fn main() {
-    qdlog::run(|| run().map_err(|e| e.to_string()));
+pub fn cli(a: Vec<String>) {
+    qdlog::run(|| run(&a).map_err(|e| e.to_string()));
 }

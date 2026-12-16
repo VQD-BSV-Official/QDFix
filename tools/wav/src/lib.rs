@@ -1,5 +1,5 @@
 // src/main.rs
-use std::{env, error::Error, fs, io::Write, path::{Path, PathBuf}, process::exit};
+use std::{error::Error, fs, io::Write, path::{Path, PathBuf}, process::exit};
 
 #[derive(Clone)]
 struct Fmt { body: Vec<u8>, ch: u16, bits: u16, ba: u16, sr: u32 }
@@ -119,13 +119,12 @@ fn run(good: Option<&String>, bad: &str, out: &Path) -> Result<(), Box<dyn Error
     Ok(())
 }
 
-fn main() {
-    let a: Vec<String> = env::args().skip(1).collect();
+pub fn cli(a: Vec<String>) {
     let (good, bad, out) = match a.len() {
         1 => (None, &a[0], None),
         2 | 3 => (Some(&a[0]).filter(|g| g.as_str() != "-"), &a[1], a.get(2)),
         _ => {
-            eprintln!("Usage: wav-repair <good.wav|-> <bad.wav> [out]\n       wav-repair <bad.wav>");
+            eprintln!("Usage: miss-moov --wav [good.wav] <bad.wav> [out]");
             exit(2)
         }
     };
