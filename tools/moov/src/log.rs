@@ -2,6 +2,7 @@
 
 use crate::extract::{esds_info, param_sets};
 use qdcore::io::u16_at;
+use std::sync::atomic::{AtomicU8, Ordering};
 use crate::mp4::reference::RefInfo;
 
 pub use qdlog::{note, row, saved, secs};
@@ -29,8 +30,15 @@ pub fn head(good: &str, bad: &str, len: u64) {
     qdlog::head(Some(good), bad, len);
 }
 
+/// Tổng số bước hiển thị trong `[n/of]`: 2, hoặc 3 khi chạy ở chế độ thư mục profile.
+static TOTAL: AtomicU8 = AtomicU8::new(2);
+
+pub fn set_total(n: u8) {
+    TOTAL.store(n, Ordering::Relaxed);
+}
+
 pub fn step(n: u8, title: &str) {
-    qdlog::step(n, 2, title);
+    qdlog::step(n, TOTAL.load(Ordering::Relaxed), title);
 }
 
 /// Dòng Format: codec/profile/độ phân giải/fps của video và codec/tần số/kênh của audio.
@@ -133,9 +141,11 @@ pub fn warnings(r: &Rec) {
 
 pub fn usage() {
     eprintln!("miss-moov - <QDai.Dev08@gmail.com>\n");
-    eprintln!("Usage: miss-moov <good.mp4 | profile.qdp> <bad.mp4> [-vid] [-aud] [--2track]\n");
+    eprintln!("Usage: miss-moov <good.mp4 | profile.qdp | folder> <bad.mp4> [-vid] [-aud] [--2track]\n");
     eprintln!("  good.mp4  intact file, same device/settings");
     eprintln!("  .qdp      profile made by mkprofile.py, used instead of good.mp4");
+    eprintln!("  folder    folder of .qdp profiles: the best match for bad.mp4 is picked automatically");
+    eprintln!("            (only a small sample of bad.mp4 is read, so file size does not matter)");
     eprintln!("  bad.mp4   broken file (no moov / truncated)\n");
     eprintln!("Output (default: <bad>_R.mp4, a repaired MP4):");
     eprintln!("  -vid      extract raw video  -> <bad>_vid.<ext>");
@@ -149,6 +159,7 @@ pub fn usage() {
     eprintln!("Examples:");
     eprintln!("  miss-moov good.mp4 bad.mp4");
     eprintln!("  miss-moov camera.qdp bad.mp4");
+    eprintln!("  miss-moov D:\\profiles bad.mp4");
     eprintln!("  miss-moov good.mp4 bad.mp4 -vid -aud");
     eprintln!("  miss-moov good.mp4 bad.mp4 -aud --2track");
 }
