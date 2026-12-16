@@ -50,20 +50,6 @@ Files sent are used only for debugging and adding device support.
 
 
 ```text
-<tool> - <short description of what it repairs>
-Usage: <tool> <good_file> <bad_file> [output]
-
-  bad_file  damaged file to repair
-  output    repaired file (optional, default: <bad_file>_R.<ext>)
-
-Examples:
-  <tool> bad.<ext>
-  <tool> good.<ext> bad.<ext> fixed.<ext>
-```
-
-
-
-```text
 miss-moov - recover MP4 with missing moov using a reference file
 Usage: miss-moov <good.mp4> <bad.mp4> [-vid] [-aud] [--2track]
 
@@ -93,13 +79,11 @@ Examples:
 
 > [!NOTE]
 > The tool is **still incomplete**. Support depends on the sample/chunk layout of each device, so contributions are welcome.
-> I've actually thought about this, and I've tried recovery and succeeded, but it's incredibly labor-intensive. I do offer recovery services for cases like this, but there's a cost involved because it's extremely difficult.
-<img width="970" height="75" alt="image" src="https://github.com/user-attachments/assets/6c1f13dc-1b9e-416b-8fb4-52daa540475f" />
+
 
 | Device / Brand | Video | Audio | Status |
 |---|---|---|---|
-| _DJI_ | H.264, H.265 | AAC | ✅ Tested |
-| _SonyXAVC_ | H.264 | PCM | ✅ Tested |
+| _Sony, Canon, Nikon, DJI...etc_ | H.264, H.265 | PCM, AAC | ✅ Tested |
 | _Nvidia Shadowplay_ | H.264 | 2 audio tracks (`--2track`) | ✅ Tested |
 
 
