@@ -131,7 +131,7 @@ fn label(ui: &mut egui::Ui, text: &str) {
     });
 }
 
-fn file_row(ui: &mut egui::Ui, title: &str, ext: &[&str], path: &mut Option<PathBuf>) {
+fn file_row(ui: &mut egui::Ui, title: &str, ext: &[&str], path: &mut Option<PathBuf>, folder: bool) {
     ui.horizontal(|ui| {
         label(ui, title);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -139,10 +139,15 @@ fn file_row(ui: &mut egui::Ui, title: &str, ext: &[&str], path: &mut Option<Path
                 let picked = rfd::FileDialog::new().add_filter("Supported", ext).add_filter("All files", &["*"]).pick_file();
                 if picked.is_some() { *path = picked; }
             }
+            // Chỉ dòng Good của miss-moov: chọn cả thư mục profile .qdp, tool tự chọn profile khớp nhất.
+            if folder && ui.add_sized([84.0, H], egui::Button::new("Folder")).on_hover_text("Pick a folder of .qdp profiles").clicked() {
+                let picked = rfd::FileDialog::new().pick_folder();
+                if picked.is_some() { *path = picked; }
+            }
             let text = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
             let mut shown = text.as_str();
             let edit = egui::TextEdit::singleline(&mut shown)
-                .hint_text("No file selected")
+                .hint_text(if folder { "Profile (.qdp), reference file or folder" } else { "No file selected" })
                 .margin(egui::Margin::symmetric(10.0, 4.0))
                 .vertical_align(egui::Align::Center);
             ui.add_sized([ui.available_width(), H], edit);
@@ -342,9 +347,9 @@ impl App {
         let t = &TOOLS[self.tool];
         if t.reference != Ref::None {
             let title = if t.reference == Ref::Optional { "Good (opt)" } else { "Good" };
-            file_row(ui, title, t.ref_ext, &mut self.good);
+            file_row(ui, title, t.ref_ext, &mut self.good, t.exe == "miss-moov.exe");
         }
-        file_row(ui, "Bad", t.bad_ext, &mut self.bad);
+        file_row(ui, "Bad", t.bad_ext, &mut self.bad, false);
         if t.raw_opts {
             ui.horizontal(|ui| {
                 label(ui, "");
@@ -356,7 +361,7 @@ impl App {
     }
 
     fn analyze_form(&mut self, ui: &mut egui::Ui) {
-        file_row(ui, "File", &["mp4", "mov", "3gp", "m4v"], &mut self.afile);
+        file_row(ui, "File", &["mp4", "mov", "3gp", "m4v"], &mut self.afile, false);
         ui.horizontal(|ui| {
             label(ui, "");
             toggle(ui, &mut self.list, "List samples");
