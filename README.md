@@ -49,28 +49,34 @@
 
 
 ```text
-miss-moov - recover MP4 with missing moov using a reference file
-Usage: miss-moov <good.mp4> <bad.mp4> [-vid] [-aud] [--2track]
+miss-moov - repair broken video/audio files
+Usage: miss-moov [TYPE] <files...> [options]
 
-  good.mp4  intact file, same device/settings
-  bad.mp4   broken file (no moov / truncated)
+  TYPE        files                               repairs
+  (none)      <good | .qdp | folder> <bad>        MP4/MOV/3GP, missing moov
+  --dat       <good.mp4> <bad.dat> [out]          DAT, rebuild moov
+  --rsv       <good.mp4> <bad.rsv> [out]          RSV, rebuild moov
+  --mxf       <good.mxf> <bad.mxf> [out]          MXF structure
+  --wav       [good.wav] <bad.wav> [out]          WAV structure
+  --ransom    <bad.mp4> [out]                     MP4 ransomware damage
 
-Output (default: <bad>_R.mp4, a repaired MP4):
-  -vid      extract raw video  -> <bad>_vid.<ext>
-  -aud      extract raw audio  -> <bad>_aud.<ext>
-            (-vid and -aud can be combined; one scan)
-  --2track  reference has 2 audio tracks stored back to back: split them
-            (with -aud: <bad>_aud1.<ext> + <bad>_aud2.<ext>)
+  -h, --help  show this help
 
-Extensions follow the reference codec:
-  video  H.264 .h264 | H.265 .h265 | MPEG-4 .m4v
-  audio  AAC .aac | MP3 .mp3 | AMR .amr | PCM .pcm
+Default output: <bad>_R.<ext> (same folder as the input)
+
+Options (missing moov only):
+  -vid        extract raw video  -> <bad>_vid.<ext>
+  -aud        extract raw audio  -> <bad>_aud.<ext>
+  --2track    split 2 audio tracks stored back to back
 
 Examples:
   miss-moov good.mp4 bad.mp4
-  miss-moov good.mp4 bad.mp4 --2track
   miss-moov good.mp4 bad.mp4 -vid -aud
-  miss-moov good.mp4 bad.mp4 -aud --2track
+  miss-moov --dat good.mp4 bad.dat
+  miss-moov --rsv good.mp4 bad.rsv
+  miss-moov --mxf good.mxf bad.mxf
+  miss-moov --wav bad.wav
+  miss-moov --ransom bad.mp4.jjww
 ```
 
 
@@ -102,36 +108,43 @@ QDFix/
 │   └── qdcore/
 ├── assets/                 # Logo
 ├── apps/
-│   └── UI/                 # GUI >> QDFix.exe
+│   ├── UI/                 # GUI >> QDFix.exe
+│   └── cli/                # One repair executable >> miss-moov.exe
+│       └── src/main.rs        # Reads --dat/--rsv/--mxf/--wav/--ransom, calls the matching library
 │
 ├── tools/
-│   ├── moov/               # MP4 missing moov >> miss-moov.exe
+│   ├── moov/               # MP4 missing moov (default, no flag)
 │   │   ├── Cargo.toml
 │   │   └── src/
-│   │       ├── main.rs        # Entry point, arguments (-vid, -aud, --2track), runs the steps
-│   │       ├── log.rs         # miss-moov specific log lines + usage (generic part: crates/qdlog)
+│   │       ├── lib.rs         # Entry point, options (-vid, -aud, --2track), runs the steps
+│   │       ├── log.rs         # miss-moov specific log lines (generic part: crates/qdlog)
 │   │       ├── util.rs        # Byte helpers, Src (file reading)
+│   │       ├── pick.rs        # Pick the best .qdp profile from a folder
 │   │       ├── extract.rs     # Raw stream output: .h264/.h265/.m4v, .aac/.mp3/.amr/.awb/.pcm
 │   │       ├── mp4/
 │   │       │   ├── mod.rs
 │   │       │   ├── boxes.rs       # MP4 box parser
+│   │       │   ├── profile.rs     # .qdp profile loader
 │   │       │   └── reference.rs   # Reference file analysis
 │   │       ├── scan/
 │   │       │   ├── mod.rs         # Sample/chunk scanning
 │   │       │   ├── locate.rs      # Locate mdat
 │   │       │   ├── video.rs       # H.264 (AVC), H.265 (HEVC), MP4V (3GP)
-│   │       │   └── audio.rs       # CBR/VBR, auxiliary tracks
+│   │       │   ├── audio.rs       # CBR/VBR, auxiliary tracks
+│   │       │   ├── aac_parse.rs   # AAC frame parser
+│   │       │   ├── aac_tab.rs     # AAC tables
+│   │       │   └── fps.rs         # Frame rate detection
 │   │       └── build/
 │   │           ├── mod.rs
 │   │           ├── moov.rs        # Build stbl/moov
 │   │           └── output.rs      # Layout selection and file writing
 │   │
 │   ├── analyze/            # Deep MP4/MOV analyzer (box tree, tracks, checks) >> analyze.exe
-│   ├── ransom/             # Ransomware Repair (have atom `moov`) >> ransom-repair.exe
-│   ├── dat/                # DAT Repair >> dat-repair.exe
-│   ├── mxf/                # MXF Repair >> mxf-repair.exe
-│   ├── rsv/                # RSV Repair >> rsv-repair.exe
-│   └── wav/                # WAV Repair >> wav-repair.exe
+│   ├── ransom/             # Ransomware Repair  >> --ransom
+│   ├── dat/                # DAT Repair         >> --dat
+│   ├── mxf/                # MXF Repair         >> --mxf
+│   ├── rsv/                # RSV Repair         >> --rsv
+│   └── wav/                # WAV Repair         >> --wav
 │
 └── analyze/
     ├── analyze.py          # Deep MP4/MOV analyzer
