@@ -1,6 +1,6 @@
-// dat-repair <good.mp4> <bad.dat> [out]
+// Usage: miss-moov --dat <good.mp4> <bad.dat> [out]
 // Dựng lại moov cho DAT (mdat thô của Canon có các khối "repi") từ moov của file tham chiếu.
-use std::{env, fs::File, io::{self, BufWriter, Write}, path::Path, process::exit};
+use std::{fs::File, io::{self, BufWriter, Write}, path::Path, process::exit};
 
 use qdcore::io::{be32, be64, check_output, copy_range, default_out, le32, read_full, set32, set64};
 use qdcore::mp4;
@@ -258,8 +258,7 @@ fn run(a: &[String]) -> R<()> {
     Ok(())
 }
 
-fn main() {
-    let a: Vec<String> = env::args().skip(1).collect();
+pub fn cli(a: Vec<String>) {
     if a.len() < 2 || a.len() > 3 { eprintln!("dat-repair <good.mp4> <bad.dat> [out]"); exit(2) }
     qdlog::run(|| run(&a).map_err(|e| e.to_string()));
 }

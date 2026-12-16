@@ -2,6 +2,7 @@
 
 use crate::extract::{esds_info, param_sets};
 use qdcore::io::u16_at;
+use std::sync::atomic::{AtomicU8, Ordering};
 use crate::mp4::reference::RefInfo;
 
 pub use qdlog::{note, row, saved, secs};
@@ -29,8 +30,15 @@ pub fn head(good: &str, bad: &str, len: u64) {
     qdlog::head(Some(good), bad, len);
 }
 
+/// Tổng số bước hiển thị trong `[n/of]`: 2, hoặc 3 khi chạy ở chế độ thư mục profile.
+static TOTAL: AtomicU8 = AtomicU8::new(2);
+
+pub fn set_total(n: u8) {
+    TOTAL.store(n, Ordering::Relaxed);
+}
+
 pub fn step(n: u8, title: &str) {
-    qdlog::step(n, 2, title);
+    qdlog::step(n, TOTAL.load(Ordering::Relaxed), title);
 }
 
 /// Dòng Format: codec/profile/độ phân giải/fps của video và codec/tần số/kênh của audio.
@@ -129,26 +137,4 @@ pub fn warnings(r: &Rec) {
     if let Some(a) = r.aud.iter().filter(|a| a.1 > 0.0).map(|a| (a.1 - r.vid).abs() * 1000.0).find(|&d| d > 100.0) {
         qdlog::warn(&format!("A/V drift {:.0} ms", a));
     }
-}
-
-pub fn usage() {
-    eprintln!("miss-moov - <QDai.Dev08@gmail.com>\n");
-    eprintln!("Usage: miss-moov <good.mp4 | profile.qdp> <bad.mp4> [-vid] [-aud] [--2track]\n");
-    eprintln!("  good.mp4  intact file, same device/settings");
-    eprintln!("  .qdp      profile made by mkprofile.py, used instead of good.mp4");
-    eprintln!("  bad.mp4   broken file (no moov / truncated)\n");
-    eprintln!("Output (default: <bad>_R.mp4, a repaired MP4):");
-    eprintln!("  -vid      extract raw video  -> <bad>_vid.<ext>");
-    eprintln!("  -aud      extract raw audio  -> <bad>_aud.<ext>");
-    eprintln!("            (-vid and -aud can be combined; one scan)");
-    eprintln!("  --2track  reference has 2 audio tracks stored back to back: split them");
-    eprintln!("            (with -aud: <bad>_aud1.<ext> + <bad>_aud2.<ext>)\n");
-    eprintln!("Extensions follow the reference codec:");
-    eprintln!("  video  H.264 .h264 | H.265 .h265 | MPEG-4 .m4v");
-    eprintln!("  audio  AAC .aac | MP3 .mp3 | AMR .amr (WB: .awb) | PCM .pcm\n");
-    eprintln!("Examples:");
-    eprintln!("  miss-moov good.mp4 bad.mp4");
-    eprintln!("  miss-moov camera.qdp bad.mp4");
-    eprintln!("  miss-moov good.mp4 bad.mp4 -vid -aud");
-    eprintln!("  miss-moov good.mp4 bad.mp4 -aud --2track");
 }

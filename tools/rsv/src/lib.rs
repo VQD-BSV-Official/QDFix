@@ -2,7 +2,7 @@ use memmap2::Mmap;
 use qdcore::io::{be16, be32, be64, check_output, default_out, put32};
 use qdcore::mp4::{self, make_box, write_box};
 use qdlog::SEP;
-use std::{collections::HashMap, env, fs::File, io::{BufWriter, Write}, path::Path};
+use std::{collections::HashMap, fs::File, io::{BufWriter, Write}, path::Path};
 
 type R<T> = Result<T, String>;
 #[derive(Clone, Copy)]
@@ -139,9 +139,8 @@ fn tabs(n: usize, dl: u32, sz: &[u32], fx: u32, ch: &[(u64, usize)], ss: &[usize
     o
 }
 
-fn run() -> R<()> {
-    let a: Vec<String> = env::args().collect();
-    if a.len() < 3 { eprintln!("rsv-repair <good.mp4> <bad.rsv> [out]"); std::process::exit(2) }
+fn run(a: Vec<String>) -> R<()> {
+    if a.len() < 3 { eprintln!("Usage: miss-moov --rsv <good.mp4> <bad.rsv> [out]"); std::process::exit(2) }
     let out = a.get(3).cloned().unwrap_or_else(|| default_out(&a[2], "mp4").to_string_lossy().into_owned());
     let (gm, bm) = (mm(&a[1])?, mm(&a[2])?);
     let (g, bd) = (&gm[..], &bm[..]);
@@ -320,4 +319,7 @@ fn run() -> R<()> {
     Ok(())
 }
 
-fn main() { qdlog::run(run) }
+pub fn cli(mut a: Vec<String>) {
+    a.insert(0, String::new()); // run() đánh số tham số từ 1
+    qdlog::run(|| run(a))
+}

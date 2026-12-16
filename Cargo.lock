@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "QDFix"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "eframe",
  "image",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "analyze"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "qdcore",
  "qdlog",
@@ -802,15 +802,6 @@ name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
-
-[[package]]
-name = "dat-repair"
-version = "1.0.5"
-dependencies = [
- "qdcore",
- "qdlog",
- "winres",
-]
 
 [[package]]
 name = "digest"
@@ -1854,10 +1845,14 @@ dependencies = [
 
 [[package]]
 name = "miss-moov"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
- "qdcore",
- "qdlog",
+ "qd-dat",
+ "qd-moov",
+ "qd-mxf",
+ "qd-ransom",
+ "qd-rsv",
+ "qd-wav",
  "winres",
 ]
 
@@ -1869,15 +1864,6 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "mxf-repair"
-version = "1.0.5"
-dependencies = [
- "qdcore",
- "qdlog",
- "winres",
 ]
 
 [[package]]
@@ -2483,12 +2469,61 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qd-dat"
+version = "1.0.6"
+dependencies = [
+ "qdcore",
+ "qdlog",
+]
+
+[[package]]
+name = "qd-moov"
+version = "1.0.6"
+dependencies = [
+ "qdcore",
+ "qdlog",
+]
+
+[[package]]
+name = "qd-mxf"
+version = "1.0.6"
+dependencies = [
+ "qdcore",
+ "qdlog",
+]
+
+[[package]]
+name = "qd-ransom"
+version = "1.0.6"
+dependencies = [
+ "qdcore",
+ "qdlog",
+]
+
+[[package]]
+name = "qd-rsv"
+version = "1.0.6"
+dependencies = [
+ "memmap2",
+ "qdcore",
+ "qdlog",
+]
+
+[[package]]
+name = "qd-wav"
+version = "1.0.6"
+dependencies = [
+ "qdcore",
+ "qdlog",
+]
+
+[[package]]
 name = "qdcore"
-version = "1.0.5"
+version = "1.0.6"
 
 [[package]]
 name = "qdlog"
-version = "1.0.5"
+version = "1.0.6"
 
 [[package]]
 name = "quick-xml"
@@ -2555,15 +2590,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ransom-repair"
-version = "1.0.5"
-dependencies = [
- "qdcore",
- "qdlog",
- "winres",
-]
-
-[[package]]
 name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2622,16 +2648,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows-sys 0.48.0",
-]
-
-[[package]]
-name = "rsv-repair"
-version = "1.0.5"
-dependencies = [
- "memmap2",
- "qdcore",
- "qdlog",
- "winres",
 ]
 
 [[package]]
@@ -3322,15 +3338,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "wav-repair"
-version = "1.0.5"
-dependencies = [
- "qdcore",
- "qdlog",
- "winres",
 ]
 
 [[package]]

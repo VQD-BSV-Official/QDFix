@@ -1,9 +1,10 @@
 //! miss-moov: khôi phục MP4 (H.264 / H.265 / MPEG-4) bị mất moov/ftyp hoặc bị cắt cụt bằng file tham chiếu cùng thiết bị.
 //!
-//! Cách dùng: miss-moov <good.mp4 | profile.qdp> <bad.mp4> [-vid] [-aud] [--2track]
-//!           (profile.qdp tạo bằng mkprofile.py, dùng thay file tham chiếu)
+//! Cách dùng: miss-moov <good.mp4 | profile.qdp | thư mục profile> <bad.mp4> [-vid] [-aud] [--2track]
+//!           (profile.qdp tạo bằng mkprofile.py, dùng thay file tham chiếu;
+//!            thư mục: tự chọn profile .qdp khớp nhất với file hỏng, xem pick.rs)
 //!
-//! Các bước:
+//! Các bước (chế độ thư mục có thêm bước 0: pick - chọn profile, đánh số lại 1/3..3/3):
 //!  1. mp4::reference  - học cấu hình từ file tham chiếu
 //!  2. scan::locate    - tìm mdat trong file hỏng
 //!  3. scan            - quét mẫu video/audio
@@ -15,12 +16,11 @@ mod build;
 mod extract;
 mod log;
 mod mp4;
+mod pick;
 mod scan;
 mod util;
 
-use std::env;
 use std::path::Path;
-use std::process;
 
 use build::moov::{durs_rle, NewTrack};
 use build::output;
@@ -55,17 +55,30 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
         check_output(&out, &[Path::new(good), Path::new(bad)])?;
     }
 
-    let rsrc = Src::open(good)?;
     let bsrc = Src::open(bad)?;
     log::head(good, bad, bsrc.len);
 
+    // Thư mục: chọn profile khớp nhất trước, rồi chạy như khi đưa thẳng file .qdp
+    let dir = Path::new(good).is_dir();
+    let picked: String;
+    let good: &str = if dir {
+        log::set_total(3);
+        log::step(1, "SELECT PROFILE");
+        picked = pick::pick(Path::new(good), bad)?.to_string_lossy().into_owned();
+        &picked
+    } else {
+        good
+    };
+    let sb = dir as u8;
+    let rsrc = Src::open(good)?;
+
     let is_qdp = profile::is_profile(&rsrc);
-    log::step(1, if is_qdp { "LOAD PROFILE" } else { "ANALYZE REFERENCE" });
+    log::step(sb + 1, if is_qdp { "LOAD PROFILE" } else { "ANALYZE REFERENCE" });
     let ri = if is_qdp { profile::load(&rsrc)? } else { analyze_ref(&rsrc)? };
     let cfg = scan::Cfg::from_ref(&ri);
     log::reference(&ri);
 
-    log::step(2, if raw { "EXTRACT" } else { "REPAIR" });
+    log::step(sb + 2, if raw { "EXTRACT" } else { "REPAIR" });
     let loc = scan::locate::locate(&bsrc, &cfg)
         .ok_or("no valid mdat found (other device/config, or encrypted?)")?;
     let mut sc = scan::scan(&bsrc, &cfg, loc.data_start, loc.end, 0);
@@ -160,28 +173,17 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
     Ok(())
 }
 
-fn main() {
+/// Tham số đã được apps/cli kiểm tra (đúng 2 file + tuỳ chọn hợp lệ).
+pub fn cli(args: Vec<String>) {
     let mut o = Opts { vid: false, aud: false, two: false };
     let mut pos: Vec<String> = Vec::new();
-    for s in env::args().skip(1) {
+    for s in args {
         match s.as_str() {
             "-vid" => o.vid = true,
             "-aud" => o.aud = true,
             "--2track" => o.two = true,
-            "-h" | "--help" => {
-                log::usage();
-                process::exit(0);
-            }
-            x if x.starts_with('-') => {
-                log::usage();
-                process::exit(2);
-            }
             _ => pos.push(s),
         }
-    }
-    if pos.len() != 2 {
-        log::usage();
-        process::exit(2);
     }
     qdlog::run(|| run(&pos[0], &pos[1], &o));
 }

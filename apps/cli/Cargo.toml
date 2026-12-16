@@ -1,0 +1,17 @@
+[package]
+name = "miss-moov"
+version.workspace = true
+edition = "2021"
+build = "../../build.rs"
+description = "QDFix command line: one executable for every repair type"
+
+[dependencies]
+qd-moov = { path = "../../tools/moov" }
+qd-dat = { path = "../../tools/dat" }
+qd-rsv = { path = "../../tools/rsv" }
+qd-mxf = { path = "../../tools/mxf" }
+qd-wav = { path = "../../tools/wav" }
+qd-ransom = { path = "../../tools/ransom" }
+
+[build-dependencies]
+winres = "0.1"

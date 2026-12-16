@@ -16,6 +16,7 @@ const GREEN: Color32 = Color32::from_rgb(0x2e, 0x9e, 0x5e);
 const MUTED: Color32 = Color32::from_rgb(0x5b, 0x67, 0x78);
 const TRACK: Color32 = Color32::from_rgb(0xdd, 0xe2, 0xea);
 const ANALYZE: &str = "analyze.exe";
+const REPAIR: &str = "miss-moov.exe";
 const LABEL_W: f32 = 72.0;
 const H: f32 = 32.0; // chiều cao điều khiển
 
@@ -24,20 +25,20 @@ enum Ref { None, Required, Optional }
 
 struct Tool {
     label: &'static str,
-    exe: &'static str,
+    flag: Option<&'static str>, // tham số chọn kiểu sửa của miss-moov.exe
     reference: Ref,
     ref_ext: &'static [&'static str],
     bad_ext: &'static [&'static str],
-    raw_opts: bool, // có các tuỳ chọn -vid / -aud / --2track (chỉ miss-moov)
+    raw_opts: bool, // có các tuỳ chọn -vid / -aud / --2track (chỉ kiểu missing moov)
 }
 
 const TOOLS: [Tool; 6] = [
-    Tool { label: "MP4, MOV, 3GP – missing moov", exe: "miss-moov.exe", reference: Ref::Required, ref_ext: &["qdp", "mp4", "mov","3gp"], bad_ext: &["mp4", "mov","3gp"], raw_opts: true },
-    Tool { label: "DAT – Rebuild moov", exe: "dat-repair.exe", reference: Ref::Required, ref_ext: &["mp4", "mov"], bad_ext: &["dat", "mp4", "mov"], raw_opts: false },
-    Tool { label: "RSV – Rebuild moov", exe: "rsv-repair.exe", reference: Ref::Required, ref_ext: &["mp4", "mov"], bad_ext: &["rsv", "mp4", "mov"], raw_opts: false },
-    Tool { label: "MXF – Repair structure", exe: "mxf-repair.exe", reference: Ref::Required, ref_ext: &["mxf"], bad_ext: &["mxf"], raw_opts: false },
-    Tool { label: "WAV – Repair structure", exe: "wav-repair.exe", reference: Ref::Optional, ref_ext: &["wav"], bad_ext: &["wav"], raw_opts: false },
-    Tool { label: "MP4 – Ransomware damage", exe: "ransom-repair.exe", reference: Ref::None, ref_ext: &[], bad_ext: &["mp4"], raw_opts: false },
+    Tool { label: "MP4, MOV, 3GP – missing moov", flag: None, reference: Ref::Required, ref_ext: &["qdp", "mp4", "mov","3gp"], bad_ext: &["mp4", "mov","3gp"], raw_opts: true },
+    Tool { label: "DAT – Rebuild moov", flag: Some("--dat"), reference: Ref::Required, ref_ext: &["mp4", "mov"], bad_ext: &["dat", "mp4", "mov"], raw_opts: false },
+    Tool { label: "RSV – Rebuild moov", flag: Some("--rsv"), reference: Ref::Required, ref_ext: &["mp4", "mov"], bad_ext: &["rsv", "mp4", "mov"], raw_opts: false },
+    Tool { label: "MXF – Repair structure", flag: Some("--mxf"), reference: Ref::Required, ref_ext: &["mxf"], bad_ext: &["mxf"], raw_opts: false },
+    Tool { label: "WAV – Repair structure", flag: Some("--wav"), reference: Ref::Optional, ref_ext: &["wav"], bad_ext: &["wav"], raw_opts: false },
+    Tool { label: "MP4 – Ransomware damage", flag: Some("--ransom"), reference: Ref::None, ref_ext: &[], bad_ext: &["mp4"], raw_opts: false },
 ];
 
 /// `Progress`/`Summary` đến từ các dòng `@P done total` / `@S ok|bad text` của tool; không vào log.
@@ -131,7 +132,7 @@ fn label(ui: &mut egui::Ui, text: &str) {
     });
 }
 
-fn file_row(ui: &mut egui::Ui, title: &str, ext: &[&str], path: &mut Option<PathBuf>) {
+fn file_row(ui: &mut egui::Ui, title: &str, ext: &[&str], path: &mut Option<PathBuf>, folder: bool) {
     ui.horizontal(|ui| {
         label(ui, title);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -139,10 +140,15 @@ fn file_row(ui: &mut egui::Ui, title: &str, ext: &[&str], path: &mut Option<Path
                 let picked = rfd::FileDialog::new().add_filter("Supported", ext).add_filter("All files", &["*"]).pick_file();
                 if picked.is_some() { *path = picked; }
             }
+            // Chỉ dòng Good của kiểu missing moov: chọn cả thư mục profile .qdp, tool tự chọn profile khớp nhất.
+            if folder && ui.add_sized([84.0, H], egui::Button::new("Folder")).on_hover_text("Pick a folder of .qdp profiles").clicked() {
+                let picked = rfd::FileDialog::new().pick_folder();
+                if picked.is_some() { *path = picked; }
+            }
             let text = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
             let mut shown = text.as_str();
             let edit = egui::TextEdit::singleline(&mut shown)
-                .hint_text("No file selected")
+                .hint_text(if folder { "Profile (.qdp), reference file or folder" } else { "No file selected" })
                 .margin(egui::Margin::symmetric(10.0, 4.0))
                 .vertical_align(egui::Align::Center);
             ui.add_sized([ui.available_width(), H], edit);
@@ -254,7 +260,7 @@ impl App {
             Tab::Repair => {
                 let t = &TOOLS[self.tool];
                 let bad = self.bad.clone()?;
-                let mut a: Vec<OsString> = Vec::new();
+                let mut a: Vec<OsString> = t.flag.into_iter().map(OsString::from).collect();
                 if t.reference != Ref::None {
                     if let Some(g) = &self.good { a.push(g.as_os_str().to_owned()); }
                 }
@@ -264,7 +270,7 @@ impl App {
                         if on { a.push(flag.into()); }
                     }
                 }
-                (t.exe, a, bad.parent().map(PathBuf::from))
+                (REPAIR, a, bad.parent().map(PathBuf::from))
             }
             Tab::Analyze => {
                 let f = self.afile.clone()?;
@@ -342,9 +348,9 @@ impl App {
         let t = &TOOLS[self.tool];
         if t.reference != Ref::None {
             let title = if t.reference == Ref::Optional { "Good (opt)" } else { "Good" };
-            file_row(ui, title, t.ref_ext, &mut self.good);
+            file_row(ui, title, t.ref_ext, &mut self.good, t.flag.is_none());
         }
-        file_row(ui, "Bad", t.bad_ext, &mut self.bad);
+        file_row(ui, "Bad", t.bad_ext, &mut self.bad, false);
         if t.raw_opts {
             ui.horizontal(|ui| {
                 label(ui, "");
@@ -356,7 +362,7 @@ impl App {
     }
 
     fn analyze_form(&mut self, ui: &mut egui::Ui) {
-        file_row(ui, "File", &["mp4", "mov", "3gp", "m4v"], &mut self.afile);
+        file_row(ui, "File", &["mp4", "mov", "3gp", "m4v"], &mut self.afile, false);
         ui.horizontal(|ui| {
             label(ui, "");
             toggle(ui, &mut self.list, "List samples");

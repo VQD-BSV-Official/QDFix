@@ -1,15 +1,9 @@
 [package]
-name = "wav-repair"
+name = "qd-wav"
 version.workspace = true
-build = "../../build.rs"
 edition = "2021"
 
 
 [dependencies]
 qdlog = { path = "../../crates/qdlog" }
 qdcore = { path = "../../crates/qdcore" }
-
-[build-dependencies]
-winres = "0.1"
-
-
