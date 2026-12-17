@@ -101,8 +101,16 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
     }
     // fps thật từ file hỏng (nếu khác profile thì dùng fps phát hiện được)
     let mut ri = ri;
+    // File tham chiếu đã remux (ffmpeg/trình cắt) thường chỉ còn 1 track: track 2 dùng chung cấu hình.
+    if two && ri.soun2.is_none() && ri.soun.is_some() {
+        ri.soun2 = ri.soun.clone();
+        log::note("reference has 1 audio track: reusing its config for track 2");
+    }
     let prof_fps = ri.vide.count as f64 * ri.vide.media_ts as f64 / ri.vide.dur as f64;
     if let Some(f) = ri.soun.as_ref().and_then(|a| scan::fps::detect(&sc, a, if ri.soun2.is_some() { 2 } else { 1 })) {
+        if !two && (prof_fps / f - 2.0).abs() < 0.05 {
+            log::note("detected fps is half of the reference: the file probably has 2 audio tracks, add --2track");
+        }
         if (f - prof_fps).abs() / f > 0.005 {
             log::note(&format!("fps detected {:.3} (profile {:.3}): using detected value", f, prof_fps));
             scan::fps::apply(&mut ri.vide, f);
@@ -132,7 +140,7 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
     if let (Some(rt), true) = (&ri.soun, na > 0) {
         if two {
             let rt2 = ri.soun2.as_ref().ok_or("--2track: reference has no second audio track")?;
-            let (fa, fb) = extract::split_two(&runs, rt, rt2);
+            let (fa, fb) = extract::split_two(&bsrc, &cfg, &runs, rt, rt2);
             ats.push(mk_audio(&fa, rt));
             ats.push(mk_audio(&fb, rt2));
         } else {

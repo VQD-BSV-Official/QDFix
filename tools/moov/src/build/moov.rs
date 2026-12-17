@@ -163,6 +163,30 @@ pub fn build_trak(payload: &[u8], nt: &NewTrack, rt: &RefTrack, movie_ts: u32, s
     (make_box(b"trak", &res), tdur)
 }
 
+/// Vị trí track_ID trong tkhd (version 1 dùng mốc thời gian 64 bit).
+fn id_at(tkhd: &[u8]) -> usize {
+    if tkhd.first() == Some(&1) { 20 } else { 12 }
+}
+
+fn track_id(trak: &[crate::mp4::boxes::BoxRef<'_>]) -> u32 {
+    find(trak, b"tkhd").and_then(|t| t.get(id_at(t)..id_at(t) + 4)).map_or(0, be32)
+}
+
+fn with_track_id(payload: &[u8], id: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    for b in parse_boxes(payload) {
+        let mut p = b.payload.to_vec();
+        if &b.typ == b"tkhd" {
+            let i = id_at(&p);
+            if let Some(s) = p.get_mut(i..i + 4) {
+                s.copy_from_slice(&id.to_be_bytes());
+            }
+        }
+        out.extend(make_box(&b.typ, &p));
+    }
+    out
+}
+
 pub fn build_moov(ri: &RefInfo, vt: &NewTrack, ats: &[&NewTrack], shift: i64, use64: bool) -> Vec<u8> {
     let boxes = parse_boxes(&ri.moov);
     let mut traks: Vec<u8> = Vec::new();
@@ -170,6 +194,8 @@ pub fn build_moov(ri: &RefInfo, vt: &NewTrack, ats: &[&NewTrack], shift: i64, us
     let mut seen_v = false;
     let mut na = 0usize; // số track audio đã dựng
     let refs: Vec<&RefTrack> = ri.soun.iter().chain(ri.soun2.iter()).collect();
+    let mut spare: Option<&[u8]> = None; // trak audio của tham chiếu, để nhân bản khi thiếu
+    let mut max_id = 0u32;
     for b in &boxes {
         if &b.typ != b"trak" {
             continue;
@@ -189,18 +215,36 @@ pub fn build_moov(ri: &RefInfo, vt: &NewTrack, ats: &[&NewTrack], shift: i64, us
         } else if &kind == b"soun" && na < ats.len() && na < refs.len() {
             let pair = (ats[na], refs[na]);
             na += 1;
+            spare = Some(b.payload);
             pair
         } else {
             continue; // bỏ các track khác (không có dữ liệu để dựng lại)
         };
         let (bytes, tdur) = build_trak(b.payload, nt, rt, ri.movie_ts, shift, use64);
+        max_id = max_id.max(track_id(&tb));
         maxdur = maxdur.max(tdur);
         traks.extend(bytes);
+    }
+    if let Some(payload) = spare {
+        while na < ats.len() && na < refs.len() {
+            max_id += 1;
+            let copy = with_track_id(payload, max_id);
+            let (bytes, tdur) = build_trak(&copy, ats[na], refs[na], ri.movie_ts, shift, use64);
+            na += 1;
+            maxdur = maxdur.max(tdur);
+            traks.extend(bytes);
+        }
     }
     let mut body: Vec<u8> = Vec::new();
     for b in &boxes {
         if &b.typ == b"mvhd" {
-            body.extend(make_box(&b.typ, &patch_dur(&b.typ, b.payload, maxdur)));
+            let mut mvhd = patch_dur(&b.typ, b.payload, maxdur);
+            // next_track_ID (4 byte cuối) phải lớn hơn mọi track_ID đang dùng
+            if let Some(tail) = mvhd.len().checked_sub(4).map(|i| &mut mvhd[i..]) {
+                let next = be32(tail).max(max_id + 1);
+                tail.copy_from_slice(&next.to_be_bytes());
+            }
+            body.extend(make_box(&b.typ, &mvhd));
         }
     }
     body.extend(traks);
