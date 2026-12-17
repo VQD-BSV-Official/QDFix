@@ -9,7 +9,7 @@ use crate::mp4::reference::RefTrack;
 
 // Chỉ dùng biến thể NTSC (23.976/29.97/59.94): audio không đủ chính xác để phân biệt với 24/30/60,
 // và main.rs giữ nguyên fps của profile nếu lệch dưới 0,5% nên profile 24/30/60 không bị đổi.
-const STD: [f64; 5] = [23.976, 25.0, 29.97, 50.0, 59.94];
+const STD: [f64; 7] = [23.976, 25.0, 29.97, 50.0, 59.94, 100.0, 119.88];
 
 /// Trả về fps (đã làm tròn về giá trị chuẩn) hoặc None nếu chưa đủ dữ liệu / không khớp giá trị chuẩn nào.
 /// `tracks`: số track audio nằm trong mdat (2 audio xen kẽ thì số khung audio quét được gấp đôi thời lượng thật).

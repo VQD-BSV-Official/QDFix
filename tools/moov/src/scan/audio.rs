@@ -187,6 +187,14 @@ pub fn vbr_run(src: &Src, cfg: &Cfg, v: &Vb, p: u64, end: u64) -> Option<Vec<u32
         None => return None,
     };
     let d = &d[..n];
+    // đoạn chứa vùng bị ghi đè toàn 0: đừng chia bừa thành khung, để resync bỏ qua
+    let mut zeros = 0usize;
+    if d.iter().any(|&b| {
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        zeros >= 64
+    }) {
+        return None;
+    }
     let cand = |q: usize| q + 1 < n && head_ok(v, &d[q..]) && (!v.aac || aac_end(d, q));
     // Chế độ mạnh: đầu khung (3 byte) + END của AAC đủ tin cậy -> cắt tại ứng viên đầu tiên cách >= lo.
     // (DP theo "cỡ phổ biến" sẽ gộp các khung khi cỡ khung dao động rộng.) Không cắt trọn được thì dùng DP cũ.
