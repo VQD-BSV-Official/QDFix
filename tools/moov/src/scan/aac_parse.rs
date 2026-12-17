@@ -193,6 +193,29 @@ fn ics(r: &mut Br, sf: usize, common: Option<&Info>) -> Option<()> {
     Some(())
 }
 
+/// global_gain của phần tử âm thanh đầu tiên (SCE/CPE) trong khung.
+pub fn global_gain(d: &[u8], sf: usize) -> Option<u32> {
+    if sf > 12 {
+        return None;
+    }
+    let mut r = Br { d, p: 0 };
+    let id = r.get(3)?;
+    r.skip(4)?;
+    match id {
+        0 => {}
+        1 => {
+            if r.bit()? != 0 {
+                let i = info(&mut r, sf)?;
+                if r.get(2)? == 1 {
+                    r.skip(i.ng * i.max_sfb)?;
+                }
+            }
+        }
+        _ => return None,
+    }
+    r.get(8)
+}
+
 /// Độ dài (byte) của khung AAC bắt đầu tại d[0]; None nếu cú pháp sai hoặc d bị cụt.
 pub fn frame_len(d: &[u8], sf: usize) -> Option<usize> {
     if sf > 12 {

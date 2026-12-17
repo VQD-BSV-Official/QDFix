@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::build::moov::durs_rle;
 use crate::log;
 use crate::mp4::reference::{RefInfo, RefTrack};
-use crate::scan::{audio_runs, Cfg, Scan};
+use crate::scan::{aac_parse, audio_runs, Cfg, Scan};
 use crate::util::{Res, Src};
 use qdcore::io::{check_output, tagged_out, u16_at, u32_at};
 
@@ -47,35 +47,126 @@ fn block_len(runs: &[Frames]) -> usize {
     cnt.into_iter().max_by_key(|&(k, n)| (n, k)).map_or(0, |(k, _)| k)
 }
 
-/// Mỗi đoạn audio liên tiếp chia đôi: nửa đầu cho track 1, nửa sau cho track 2.
-/// Nếu video xen giữa bị thiếu nên nhiều nhịp [A][B] dính liền thành một đoạn (vd. 188 = 4 x 47 khung),
-/// thì tách đoạn đó thành m cặp [A][B] rồi mới chia đôi từng cặp (chia đôi cả đoạn sẽ đưa lẫn khối của
-/// track 1 sang track 2 và ngược lại).
+/// Hai track ghi thành các khối k khung LUÂN PHIÊN A, B, A, B... trên toàn file. Video có thể chen vào
+/// sau bất kỳ khối nào (đoạn liên tiếp dài 3 x k = [A][B][A], đoạn kế tiếp bắt đầu bằng B), nên phải đếm
+/// lượt xuyên suốt các đoạn; chia đôi riêng từng đoạn sẽ tráo lẫn hai track.
 pub fn split_halves(runs: &[Frames]) -> (Frames, Frames) {
     let k = block_len(runs);
-    let (mut a, mut b) = (Vec::new(), Vec::new());
-    let (mut merged, mut odd) = (0usize, 0usize);
-    for (i, r) in runs.iter().enumerate() {
-        let m = if k > 0 { (r.len() as f64 / (2 * k) as f64).round() as usize } else { 1 };
-        let m = if m >= 2 && r.len() % m == 0 && (r.len() / m).abs_diff(2 * k) <= 4 { m } else { 1 };
-        if m > 1 {
-            merged += 1;
-        } else if k > 0 && r.len() != 2 * k && i > 0 && i + 1 < runs.len() {
-            odd += 1; // không phải [A][B] chuẩn: có thể lệch pha track, kiểm tra lại âm thanh
+    let mut out = [Frames::new(), Frames::new()];
+    if k == 0 {
+        for r in runs {
+            let h = r.len() / 2;
+            out[0].extend_from_slice(&r[..h]);
+            out[1].extend_from_slice(&r[h..]);
         }
-        for pair in r.chunks((r.len() / m).max(1)) {
-            let h = pair.len() / 2;
-            a.extend_from_slice(&pair[..h]);
-            b.extend_from_slice(&pair[h..]);
+    } else {
+        let (mut turn, mut odd) = (0usize, 0usize);
+        for (i, r) in runs.iter().enumerate() {
+            // Đoạn đầu ngắn hơn một khối: phần đuôi của khối bị mất hoặc nhận nhầm, bỏ đi.
+            if i == 0 && runs.len() > 1 && r.len() < k {
+                log::note(&format!("2 tracks: dropped {} frames of an incomplete block at the start", r.len()));
+                continue;
+            }
+            let last = i + 1 == runs.len();
+            let m = ((r.len() + k / 2) / k).max(1);
+            // đoạn cuối có thể bị cắt cụt: cắt đúng k khung; giữa file: chia đều (lệch vài khung do hỏng)
+            let size = if last { k } else { (r.len() + m - 1) / m };
+            if !last && r.len() != m * k {
+                odd += 1;
+            }
+            for block in r.chunks(size.max(1)) {
+                out[turn].extend_from_slice(block);
+                turn ^= 1;
+            }
+        }
+        if odd > 0 {
+            log::note(&format!("2 tracks: {} irregular audio run(s) (not a multiple of {}): check track order", odd, k));
         }
     }
-    if merged > 0 {
-        log::note(&format!("2 tracks: {} merged audio run(s) split into {}-frame blocks", merged, k));
-    }
-    if odd > 0 {
-        log::note(&format!("2 tracks: {} irregular audio run(s) (length != 2 x {}): check track sync", odd, k));
-    }
+    let [a, b] = out;
     (a, b)
+}
+
+/// global_gain trung bình của các khung AAC (lấy mẫu thưa): thấp hẳn = track im lặng.
+fn mean_gain(src: &Src, cfg: &Cfg, v: &[(u64, u32)]) -> Option<f64> {
+    let sf = cfg.vb.as_ref()?.sf as usize;
+    let g: Vec<u32> = v
+        .iter()
+        .step_by(7)
+        .filter_map(|&(off, size)| aac_parse::global_gain(&src.vec_at(off, size as usize)?, sf))
+        .collect();
+    (!g.is_empty()).then(|| g.iter().sum::<u32>() as f64 / g.len() as f64)
+}
+
+/// Tách theo nội dung khi một track (micro) im lặng suốt. Khối ghi không cố định k khung (có 48, 49, 64...)
+/// nên đếm khối không đủ: mọi khung CÓ TIẾNG thuộc track 1, rồi bù khung im lặng cho đủ nửa thời lượng.
+/// Khung im lặng của hai track gần như giống hệt nhau nên lấy của bên nào cũng được.
+/// None: không chắc có track im lặng -> dùng cách luân phiên khối.
+fn split_by_level(src: &Src, cfg: &Cfg, runs: &[Frames]) -> Option<(Frames, Frames)> {
+    let sf = cfg.vb.as_ref()?.sf as usize;
+    let k = block_len(runs);
+    if k == 0 {
+        return None;
+    }
+    let skip = usize::from(runs.len() > 1 && runs[0].len() < k);
+    let runs = &runs[skip..];
+    let gain: Vec<Vec<u32>> = runs
+        .iter()
+        .map(|r| r.iter().map(|&(o, n)| src.vec_at(o, n as usize).and_then(|d| aac_parse::global_gain(&d, sf)).unwrap_or(0)).collect())
+        .collect();
+    let mut all: Vec<u32> = gain.iter().flatten().copied().collect();
+    all.sort_unstable();
+    let thr = *all.get(all.len() / 20)? + 15; // 15 bậc global_gain trên mức nền ~ 22 dB
+    let loud: Vec<Vec<bool>> = gain.iter().map(|g| g.iter().map(|&x| x > thr).collect()).collect();
+    let n_loud = loud.iter().flatten().filter(|&&x| x).count();
+    // Hai track đều có tiếng: quá nửa số khung to, hoặc có nhiều đoạn to liền nhau dài hơn một khối.
+    let long = loud.iter().filter(|l| l.split(|&x| !x).any(|s| s.len() > k + k / 2)).count();
+    if n_loud == 0 || n_loud * 100 > all.len() * 52 || long * 50 > runs.len() {
+        return None;
+    }
+
+    let (mut a, mut b) = (Frames::new(), Frames::new());
+    let (mut seen, mut got) = (0usize, 0usize);
+    for (j, (r, l)) in runs.iter().zip(&loud).enumerate() {
+        let n = r.len();
+        seen += n;
+        // giữa file chỉ bù theo khối trọn (đoạn lẻ [A][B][A] chưa chắc track nào dư); cuối file bù cho đủ nửa
+        let mut half = seen / 2;
+        if j + 1 < runs.len() && (k / 4..=k - k / 4).contains(&(half % k)) {
+            half -= half % k;
+        }
+        let want = half.saturating_sub(got);
+        let mut take = l.clone();
+        // khoảng lặng ngắn giữa hai khung có tiếng vẫn là của track 1
+        let mut prev: Option<usize> = None;
+        for i in (0..n).filter(|&i| l[i]) {
+            if let Some(p) = prev.filter(|&p| i - p <= k / 2) {
+                take[p..i].fill(true);
+            }
+            prev = Some(i);
+        }
+        let mut count = take.iter().filter(|&&x| x).count();
+        if count < want {
+            let first = take.iter().position(|&x| x).unwrap_or(0);
+            // lùi về đầu khối, rồi lấy tiếp về sau, cuối cùng mới lấy phía trước
+            let order = (first - first % k..first).rev().chain(first..n).chain((0..first - first % k).rev());
+            for i in order {
+                if count == want {
+                    break;
+                }
+                if !take[i] {
+                    take[i] = true;
+                    count += 1;
+                }
+            }
+        }
+        got += count;
+        for (f, t) in r.iter().zip(&take) {
+            if *t { a.push(*f) } else { b.push(*f) }
+        }
+    }
+    log::note("2 tracks: one track is silent: split by audio level");
+    Some((a, b))
 }
 
 fn std_of(v: &[(u64, u32)]) -> f64 {
@@ -88,7 +179,10 @@ fn std_of(v: &[(u64, u32)]) -> f64 {
 }
 
 /// Chia đôi rồi so độ lệch chuẩn kích thước khung với tham chiếu để biết nửa nào là track nào.
-pub fn split_two(runs: &[Frames], rt: &RefTrack, rt2: &RefTrack) -> (Frames, Frames) {
+pub fn split_two(src: &Src, cfg: &Cfg, runs: &[Frames], rt: &RefTrack, rt2: &RefTrack) -> (Frames, Frames) {
+    if let Some(t) = split_by_level(src, cfg, runs) {
+        return t;
+    }
     let (mut fa, mut fb) = split_halves(runs);
     let (r1, r2) = (rt.std, rt2.std);
     if !fa.is_empty()
@@ -98,6 +192,13 @@ pub fn split_two(runs: &[Frames], rt: &RefTrack, rt2: &RefTrack) -> (Frames, Fra
     {
         std::mem::swap(&mut fa, &mut fb);
         log::note("2 tracks: halves swapped to match reference");
+    }
+    // Một track im lặng (micro tắt): đưa track có tiếng lên đầu để trình phát mở đúng.
+    if let (Some(ga), Some(gb)) = (mean_gain(src, cfg, &fa), mean_gain(src, cfg, &fb)) {
+        if gb - ga > 30.0 {
+            std::mem::swap(&mut fa, &mut fb);
+            log::note("2 tracks: silent track moved to track 2");
+        }
     }
     (fa, fb)
 }
@@ -424,7 +525,7 @@ pub fn run_raw(
         let runs = audio_runs(sc, cfg);
         if two {
             let rt2 = ri.soun2.as_ref().ok_or("--2track: reference has no second audio track")?;
-            let (fa, fb) = split_two(&runs, rt, rt2);
+            let (fa, fb) = split_two(bsrc, cfg, &runs, rt, rt2);
             jobs.push((fa, rt, Some(1)));
             jobs.push((fb, rt2, Some(2)));
         } else {

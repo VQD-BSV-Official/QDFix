@@ -33,6 +33,7 @@ pub struct Fx {
     pub v: [u8; 2],
 }
 
+#[derive(Clone)]
 pub struct RefTrack {
     pub kind: [u8; 4],
     pub media_ts: u32,

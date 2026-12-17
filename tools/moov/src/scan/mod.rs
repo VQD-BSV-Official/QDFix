@@ -63,6 +63,7 @@ pub struct Scan {
     pub asz: Vec<u32>, // kích thước từng khung audio VBR
     pub gaps: u32,     // số lần bỏ qua vùng dữ liệu hỏng để quét tiếp
     pub skipped: u64,  // tổng byte đã bỏ qua trong các vùng đó
+    pub gap_at: Vec<usize>, // chỉ số chunk đầu tiên sau mỗi vùng bỏ qua
 }
 
 pub fn flush(
@@ -95,6 +96,8 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
     let mut asz: Vec<u32> = Vec::new();
     let (mut gaps, mut skipped) = (0u32, 0u64);
 
+    let mut gap_at = Vec::new();
+
     loop {
         if max_items == 0 {
             qdlog::progress(p - start, end - start);
@@ -117,6 +120,8 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
             p += len;
             continue;
         }
+        // vùng bị ghi đè toàn số 0: không phải khung audio
+        let zero = src.vec_at(p, 64.min((end - p) as usize)).is_some_and(|b| b.len() == 64 && b.iter().all(|&x| x == 0));
         let n = nal_at(src, p, end, cfg);
         if let Nal::Ok { len, typ, fm0 } = n {
             let vcl = typ == 1 || typ == 5;
@@ -148,7 +153,7 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
             flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
             p = q;
             mode = 0;
-        } else if audio_ok(src, cfg, p, end) {
+        } else if !zero && audio_ok(src, cfg, p, end) {
             flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
             if mode != 2 {
                 chunks.push(Chunk { video: false, off: p, count: 0 });
@@ -161,7 +166,7 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
             items += 1;
             last_good = p;
             audio_n += 1;
-        } else if let Some(sz) = cfg.vb.as_ref().and_then(|v| vbr_run(src, cfg, v, p, end).or_else(|| aac_parse_run(src, cfg, v, p, end))) {
+        } else if let Some(sz) = cfg.vb.as_ref().filter(|_| !zero).and_then(|v| vbr_run(src, cfg, v, p, end).or_else(|| aac_parse_run(src, cfg, v, p, end))) {
             flush(&mut cur, &mut vs, &mut chunks, &mut items, &mut last_good);
             if mode != 2 {
                 chunks.push(Chunk { video: false, off: p, count: 0 });
@@ -190,6 +195,7 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
             // Gặp vùng không đọc được giữa file: tìm điểm đồng bộ kế tiếp và quét tiếp thay vì dừng hẳn.
             if let Some(q) = Some(max_items == 0).filter(|&b| b).and_then(|_| resync(src, cfg, p, end)) {
                 gaps += 1;
+                gap_at.push(chunks.len());
                 skipped += q - p;
                 p = q;
                 mode = 0;
@@ -198,7 +204,7 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
             break;
         }
     }
-    Scan { vs, chunks, items, last_good, audio_n, asz, gaps, skipped }
+    Scan { vs, chunks, items, last_good, audio_n, asz, gaps, skipped, gap_at }
 }
 
 /// Tối đa vùng được phép bỏ qua trong một lần đồng bộ lại.
@@ -217,7 +223,8 @@ fn nals_chain(src: &Src, cfg: &Cfg, mut q: u64, end: u64) -> bool {
                 }
                 q += cfg.len_size as u64 + len;
             }
-            _ => return false,
+            // file xen kẽ dày (1-2 khung video mỗi chunk): sau NAL là audio
+            _ => return i > 0 && audio::plausible(src, cfg, q, end),
         }
     }
     true
