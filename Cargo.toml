@@ -12,3 +12,11 @@ lto = true
 strip = true
 codegen-units = 1
 panic = "abort"
+
+
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true
