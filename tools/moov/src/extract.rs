@@ -47,12 +47,24 @@ fn block_len(runs: &[Frames]) -> usize {
     cnt.into_iter().max_by_key(|&(k, n)| (n, k)).map_or(0, |(k, _)| k)
 }
 
+/// Khung L/R (ms_mask_present = 0)? Micro là mono nhân đôi nên encoder luôn chọn M/S toàn dải (=2);
+/// chỉ track hệ thống mới có khung L/R. Đây là bằng chứng nội dung để kiểm tra / sửa cách chia khối.
+fn is_lr(src: &Src, sf: usize, f: &(u64, u32)) -> bool {
+    src.vec_at(f.0, f.1 as usize).and_then(|d| aac_parse::ms_mask(&d, sf)) == Some(0)
+}
+
+/// Biên khối lệch nhiều nhất (khung) mà bằng chứng L/R được phép dời.
+const SLIP: usize = 3;
+
 /// Hai track ghi thành các khối k khung LUÂN PHIÊN A, B, A, B... trên toàn file. Video có thể chen vào
 /// sau bất kỳ khối nào (đoạn liên tiếp dài 3 x k = [A][B][A], đoạn kế tiếp bắt đầu bằng B), nên phải đếm
 /// lượt xuyên suốt các đoạn; chia đôi riêng từng đoạn sẽ tráo lẫn hai track.
-pub fn split_halves(runs: &[Frames]) -> (Frames, Frames) {
+/// `pure` = track KHÔNG bao giờ có khung L/R: khung `lr` nằm sai phía biên khối thì dời biên tối đa SLIP khung.
+/// Trả về (track 1, track 2, số đoạn không chia đều).
+fn split_blocks(runs: &[Frames], lr: &dyn Fn(&(u64, u32)) -> bool, pure: Option<usize>) -> (Frames, Frames, usize) {
     let k = block_len(runs);
     let mut out = [Frames::new(), Frames::new()];
+    let mut odd = 0usize;
     if k == 0 {
         for r in runs {
             let h = r.len() / 2;
@@ -60,7 +72,7 @@ pub fn split_halves(runs: &[Frames]) -> (Frames, Frames) {
             out[1].extend_from_slice(&r[h..]);
         }
     } else {
-        let (mut turn, mut odd) = (0usize, 0usize);
+        let mut turn = 0usize;
         for (i, r) in runs.iter().enumerate() {
             // Đoạn đầu ngắn hơn một khối: phần đuôi của khối bị mất hoặc nhận nhầm, bỏ đi.
             if i == 0 && runs.len() > 1 && r.len() < k {
@@ -70,13 +82,32 @@ pub fn split_halves(runs: &[Frames]) -> (Frames, Frames) {
             let last = i + 1 == runs.len();
             let m = ((r.len() + k / 2) / k).max(1);
             // đoạn cuối có thể bị cắt cụt: cắt đúng k khung; giữa file: chia đều (lệch vài khung do hỏng)
-            let size = if last { k } else { (r.len() + m - 1) / m };
-            if !last && r.len() != m * k {
+            let size = if last { k } else { (r.len() + m - 1) / m }.max(1);
+            // nhịp đầu ghi 49 khung/khối thay vì 47: lệch vài khung là bình thường
+            if !last && r.len().abs_diff(m * k) > 2 * m {
                 odd += 1;
             }
-            for block in r.chunks(size.max(1)) {
-                out[turn].extend_from_slice(block);
+            let mut cuts: Vec<usize> = (1..).map(|j| j * size).take_while(|&c| c < r.len()).collect();
+            if let Some(p) = pure {
+                for j in 0..cuts.len() {
+                    let (lo, hi) = (if j == 0 { 0 } else { cuts[j - 1] } + size / 2, cuts.get(j + 1).copied().unwrap_or(r.len()) - size / 2);
+                    let c = cuts[j];
+                    let slip = if i == 0 { size } else { SLIP }; // nhịp đầu: khối track 1 có thể dài hơn hẳn
+                    let left_pure = (turn + j) & 1 == p; // khối bên trái biên thuộc track thuần M/S
+                    cuts[j] = if left_pure {
+                        // khung L/R ở cuối khối trái thực ra thuộc khối phải: lùi biên về trước khung L/R đầu tiên
+                        (c.saturating_sub(slip).max(lo)..c).find(|&x| lr(&r[x])).unwrap_or(c)
+                    } else {
+                        // khung L/R ở đầu khối phải thực ra thuộc khối trái: tiến biên qua khung L/R cuối cùng
+                        (c..(c + slip).min(hi.max(c))).rev().find(|&x| lr(&r[x])).map_or(c, |x| x + 1)
+                    };
+                }
+            }
+            let mut st = 0usize;
+            for c in cuts.into_iter().chain(std::iter::once(r.len())) {
+                out[turn].extend_from_slice(&r[st..c]);
                 turn ^= 1;
+                st = c;
             }
         }
         if odd > 0 {
@@ -84,7 +115,102 @@ pub fn split_halves(runs: &[Frames]) -> (Frames, Frames) {
         }
     }
     let [a, b] = out;
+    (a, b, odd)
+}
+
+#[cfg(test)]
+pub fn split_halves(runs: &[Frames]) -> (Frames, Frames) {
+    let (a, b, _) = split_blocks(runs, &|_| false, None);
     (a, b)
+}
+
+/// Chọn thứ tự một cặp khối [hệ thống][micro] hay [micro][hệ thống] bằng bằng chứng nội dung.
+/// `ev[i]` = khung i chắc chắn là track hệ thống (L/R hoặc M/S theo băng). Micro không bao giờ có bằng chứng,
+/// nên phần được xếp cho micro phải sạch. Biên khối được phép lệch tối đa SLIP khung quanh giữa cặp
+/// (đoạn cuối bị cắt cụt thì thử thêm biên đúng k khung). Trả về (biên, hệ thống đứng trước).
+fn orient_pair(ev: &[bool], k: usize, tail: bool) -> (usize, bool) {
+    let n = ev.len();
+    if n < 2 {
+        return (n, true);
+    }
+    let mid = n / 2;
+    let mut cands: Vec<usize> = (mid.saturating_sub(SLIP).max(1)..=(mid + SLIP).min(n - 1)).collect();
+    if tail && k + 1 < n && !cands.contains(&k) {
+        cands.push(k);
+    }
+    let cnt = |a: usize, b: usize| ev[a..b].iter().filter(|&&x| x).count();
+    // (số khung bằng chứng nằm sai track, lệch khỏi giữa, hệ thống đứng sau): nhỏ nhất thắng, hoà thì [hệ thống][micro]
+    let mut best: Option<((usize, usize, u8), usize, bool)> = None;
+    for &b in &cands {
+        for sys_first in [true, false] {
+            let wrong = if sys_first { cnt(b, n) } else { cnt(0, b) };
+            let key = (wrong, b.abs_diff(mid), u8::from(!sys_first));
+            if best.as_ref().map_or(true, |x| key < x.0) {
+                best = Some((key, b, sys_first));
+            }
+        }
+    }
+    best.map_or((mid, true), |x| (x.1, x.2))
+}
+
+/// Chia hai track theo TỪNG CẶP khối. Mỗi nhịp ghi một cặp k khung, nhưng thứ tự trong cặp không cố định:
+/// thường là [hệ thống][micro], đôi lúc (nhịp đầu, quanh chỗ mất dữ liệu) là [micro][hệ thống]. Đếm lượt luân phiên
+/// như split_blocks sẽ tráo lẫn hai track ở các cặp đảo thứ tự, nên thứ tự từng cặp được quyết định bằng nội dung.
+/// None: không đủ bằng chứng (hệ thống toàn M/S) hoặc kết quả lệch nhau quá nhiều -> dùng cách cũ.
+fn split_by_pairs(src: &Src, sf: usize, runs: &[Frames]) -> Option<(Frames, Frames)> {
+    let k = block_len(runs);
+    if k == 0 {
+        return None;
+    }
+    let ev: Vec<Vec<bool>> = runs
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|f| src.vec_at(f.0, f.1 as usize).and_then(|d| aac_parse::ms_mask(&d, sf)).map_or(false, |m| m != 2))
+                .collect()
+        })
+        .collect();
+    if ev.iter().flatten().filter(|&&x| x).count() < 20 {
+        return None;
+    }
+    let (mut sys, mut mic) = (Frames::new(), Frames::new());
+    let (mut swapped, mut odd) = (0usize, 0usize);
+    for (i, (r, e)) in runs.iter().zip(&ev).enumerate() {
+        let n = r.len();
+        if i == 0 && runs.len() > 1 && n < k {
+            log::note(&format!("2 tracks: dropped {} frames of an incomplete block at the start", n));
+            continue;
+        }
+        let blocks = ((n + k / 2) / k).max(1);
+        let pairs = (blocks / 2).max(1);
+        if blocks % 2 == 1 && blocks > 1 {
+            odd += 1;
+        }
+        for j in 0..pairs {
+            let (lo, hi) = (j * n / pairs, (j + 1) * n / pairs);
+            let (b, sys_first) = orient_pair(&e[lo..hi], k, i + 1 == runs.len() && j + 1 == pairs);
+            let (first, second) = r[lo..hi].split_at(b);
+            if sys_first {
+                sys.extend_from_slice(first);
+                mic.extend_from_slice(second);
+            } else {
+                mic.extend_from_slice(first);
+                sys.extend_from_slice(second);
+                swapped += 1;
+            }
+        }
+    }
+    if sys.len().abs_diff(mic.len()) > 2 * k {
+        log::note("2 tracks: content split rejected (tracks too unbalanced)");
+        return None;
+    }
+    if swapped > 0 {
+        log::note(&format!("2 tracks: {} block pair(s) are [mic][system]: ordered by audio content", swapped));
+    }
+    if odd > 0 {
+        log::note(&format!("2 tracks: {} irregular audio run(s) (odd number of blocks): check track order", odd));
+    }
+    Some((sys, mic))
 }
 
 /// global_gain trung bình của các khung AAC (lấy mẫu thưa): thấp hẳn = track im lặng.
@@ -178,12 +304,53 @@ fn std_of(v: &[(u64, u32)]) -> f64 {
     (v.iter().map(|x| (x.1 as f64 - mean).powi(2)).sum::<f64>() / n).sqrt()
 }
 
-/// Chia đôi rồi so độ lệch chuẩn kích thước khung với tham chiếu để biết nửa nào là track nào.
+/// Chia hai track audio. Quy luật (ShadowPlay-like, 2 track hệ thống + micro):
+///  1. bố cục: mỗi nhịp ~1 s ghi [k khung track 1][k khung track 2] (k = 47, nhịp đầu 49), video xen giữa các nhịp;
+///  2. nội dung: micro (mono nhân đôi) luôn M/S toàn dải, track hệ thống có khung L/R -> dùng để kiểm tra/sửa.
+/// Khi các đoạn đều đặn thì đếm khối là đủ và chính xác; chia theo mức âm lượng chỉ dùng cho đoạn lẻ
+/// (micro im lặng), vì micro có tạp âm nền thấp cũng bị nhận nhầm là "im lặng".
 pub fn split_two(src: &Src, cfg: &Cfg, runs: &[Frames], rt: &RefTrack, rt2: &RefTrack) -> (Frames, Frames) {
-    if let Some(t) = split_by_level(src, cfg, runs) {
-        return t;
+    let sf = cfg.vb.as_ref().map(|v| v.sf as usize).filter(|&s| s <= 12);
+    let lr = |f: &(u64, u32)| sf.map_or(false, |s| is_lr(src, s, f));
+    let count = |f: &Frames| f.iter().filter(|x| lr(x)).count();
+
+    // Cách chính: thứ tự từng cặp khối quyết định bằng nội dung (hệ thống = track 1).
+    if let Some((a, b)) = sf.and_then(|f| split_by_pairs(src, f, runs)) {
+        return (a, b);
     }
-    let (mut fa, mut fb) = split_halves(runs);
+    let (mut fa, mut fb, odd) = split_blocks(runs, &lr, None);
+    // Track thuần M/S: một bên có >= 20 khung L/R, bên kia <= 5% số đó.
+    let pure_of = |fa: &Frames, fb: &Frames| {
+        let (la, lb) = (count(fa), count(fb));
+        let (hi, lo) = (la.max(lb), la.min(lb));
+        (hi >= 20 && lo * 20 <= hi).then_some(if la > lb { 1usize } else { 0 })
+    };
+    let pure = pure_of(&fa, &fb);
+    if odd > 0 {
+        if let Some((a, b)) = split_by_level(src, cfg, runs) {
+            // micro có tiếng nền thấp bị coi là im lặng -> khung L/R rơi sang track "im lặng": loại kết quả
+            // hai track luôn dài bằng nhau: lệch nhiều (micro có tiếng nền bị tính là "to") hoặc khung L/R ở track
+            // "im lặng" thì không phải trường hợp micro tắt
+            let (la, lb) = (count(&a), count(&b));
+            let k = block_len(runs);
+            if a.len().abs_diff(b.len()) <= 2 * k && (lb < 3 || lb * 10 < la) {
+                return (a, b);
+            }
+            log::note("2 tracks: level split rejected (unbalanced or L/R frames in the quiet track)");
+        }
+    }
+    if let Some(p) = pure {
+        (fa, fb, _) = split_blocks(runs, &lr, Some(p));
+    }
+    let pure = pure_of(&fa, &fb);
+    if let Some(p) = pure {
+        // track hệ thống (có khung L/R) là track 1
+        if p == 0 {
+            std::mem::swap(&mut fa, &mut fb);
+            log::note("2 tracks: halves swapped: the track with L/R frames is the system audio (track 1)");
+        }
+        return (fa, fb);
+    }
     let (r1, r2) = (rt.std, rt2.std);
     if !fa.is_empty()
         && !fb.is_empty()
@@ -558,6 +725,23 @@ pub fn run_raw(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pair_orientation_by_content() {
+        let ev = |s: &str| s.chars().map(|c| c == '0').collect::<Vec<bool>>();
+        // [hệ thống][micro]
+        let a = format!("{}{}", "0200020002".repeat(4) + "0200000", "2".repeat(47));
+        assert_eq!(orient_pair(&ev(&a), 47, false), (47, true));
+        // [micro][hệ thống]: micro không có bằng chứng
+        let b = format!("{}{}", "2".repeat(47), "0200020002".repeat(4) + "0200000");
+        assert_eq!(orient_pair(&ev(&b), 47, false), (47, false));
+        // chỉ có tiếng hệ thống ở 2 khung sát biên: biên dời tối đa SLIP
+        let c = format!("{}00{}", "2".repeat(46), "2".repeat(46));
+        assert_eq!(orient_pair(&ev(&c), 47, false), (48, true));
+        // không có bằng chứng: giữ [hệ thống][micro]
+        assert_eq!(orient_pair(&ev(&"2".repeat(94)), 47, false), (47, true));
+    }
+
     use super::*;
 
     fn run(n: usize, base: u64) -> Frames {

@@ -18,7 +18,6 @@ mod log;
 mod mp4;
 mod pick;
 mod scan;
-mod sync;
 mod util;
 
 use std::path::Path;
@@ -47,11 +46,10 @@ struct Opts {
     vid: bool,
     aud: bool,
     two: bool,
-    sync: bool,
 }
 
 fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
-    let (mut two, raw) = (o.two, o.vid || o.aud);
+    let (two, raw) = (o.two, o.vid || o.aud);
     let out = default_out(bad, "mp4").to_string_lossy().into_owned();
     if !raw {
         check_output(&out, &[Path::new(good), Path::new(bad)])?;
@@ -118,21 +116,6 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
             scan::fps::apply(&mut ri.vide, f);
         }
     }
-    // audio dài gấp đôi / bằng nửa video: chọn sai số track
-    if o.sync && ri.soun2.is_some() {
-        if let Some(a) = ri.soun.as_ref() {
-            let vs = nv as f64 * ri.vide.dur as f64 / ri.vide.count as f64 / ri.vide.media_ts as f64;
-            let au = na as f64 * a.dur as f64 / a.count as f64 / a.media_ts as f64;
-            let r = au / if two { 2.0 } else { 1.0 } / vs;
-            if !two && (r - 2.0).abs() < 0.1 {
-                two = true;
-                log::note("sync: audio is 2x the video: using --2track");
-            } else if two && (r - 0.5).abs() < 0.03 {
-                two = false;
-                log::note("sync: audio is half the video: ignoring --2track");
-            }
-        }
-    }
     let (vdurs, vmd) = durs_rle(nv, &ri.vide);
     rec.vid = log::secs(vmd, ri.vide.media_ts);
     if raw {
@@ -143,7 +126,7 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
         return Err("mdat > 4GB but original header is 8B".into());
     }
 
-    let mut vt = NewTrack {
+    let vt = NewTrack {
         n: nv,
         sizes: sc.vs.iter().map(|x| x.1).collect(),
         const_size: 0,
@@ -175,32 +158,6 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
     } else if two {
         return Err("--2track: no audio recovered".into());
     }
-    let mut unsolved = false;
-    if let (true, Some(a), true) = (o.sync, ri.soun.as_ref(), !ats.is_empty()) {
-        let v = ri.vide.dur as f64 / ri.vide.count as f64 / ri.vide.media_ts as f64;
-        let au = a.dur as f64 / a.count as f64 / a.media_ts as f64 / ats.len() as f64;
-        let rep = sync::measure(&sc.chunks, &sc.gap_at, v, au);
-        for &(g, j) in &rep.jumps {
-            let at: u64 = sc.chunks[..g].iter().filter(|c| c.video).map(|c| c.count as u64).sum();
-            log::note(&format!("sync: {:.2}s of {} lost at {:.2}s", j.abs(), if j > 0.0 { "video" } else { "audio" }, at as f64 * v));
-        }
-        if rep.bad_rate() {
-            unsolved = true;
-            qdlog::warn(&format!("A/V drifts steadily by {:.1}%: wrong profile, fps or sample rate", rep.slope * 100.0));
-        }
-        if !unsolved {
-            let tss: Vec<u32> = [ri.soun.as_ref(), ri.soun2.as_ref()].iter().flatten().map(|t| t.media_ts).collect();
-            sync::compensate(&rep, &sc.chunks, &mut vt, ri.vide.media_ts, &mut ats, &tss);
-            let end = log::secs(vt.media_dur, ri.vide.media_ts);
-            rec.vid = end;
-            for (t, &ts) in ats.iter_mut().zip(&tss) {
-                let cut = sync::trim_tail(t, ts, end);
-                if cut > 0.0 {
-                    log::note(&format!("sync: trimmed {:.2}s of audio after the end of video", cut));
-                }
-            }
-        }
-    }
     rec.aud = ats
         .iter()
         .zip([ri.soun.as_ref(), ri.soun2.as_ref()])
@@ -221,33 +178,18 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
 
     output::write(&bsrc, &out, &loc, &plan, data_len)?;
     log::saved(&out, rec.dur());
-    // không tự sửa được: xuất thêm luồng thô để ghép tay
-    if unsolved {
-        extract::video(&bsrc, &ri, &sc, good, bad)?;
-        if let Some(rt) = &ri.soun {
-            if two {
-                let (fa, fb) = extract::split_two(&bsrc, &cfg, &runs, rt, ri.soun2.as_ref().unwrap_or(rt));
-                extract::audio(&bsrc, &fa, rt, good, bad, Some(1))?;
-                extract::audio(&bsrc, &fb, ri.soun2.as_ref().unwrap_or(rt), good, bad, Some(2))?;
-            } else {
-                let f: Vec<(u64, u32)> = scan::audio_runs(&sc, &cfg).into_iter().flatten().collect();
-                extract::audio(&bsrc, &f, rt, good, bad, None)?;
-            }
-        }
-    }
     Ok(())
 }
 
 /// Tham số đã được apps/cli kiểm tra (đúng 2 file + tuỳ chọn hợp lệ).
 pub fn cli(args: Vec<String>) {
-    let mut o = Opts { vid: false, aud: false, two: false, sync: false };
+    let mut o = Opts { vid: false, aud: false, two: false };
     let mut pos: Vec<String> = Vec::new();
     for s in args {
         match s.as_str() {
             "-vid" => o.vid = true,
             "-aud" => o.aud = true,
             "--2track" => o.two = true,
-            "--sync" => o.sync = true,
             _ => pos.push(s),
         }
     }

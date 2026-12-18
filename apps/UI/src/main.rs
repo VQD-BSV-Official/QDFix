@@ -29,7 +29,7 @@ struct Tool {
     reference: Ref,
     ref_ext: &'static [&'static str],
     bad_ext: &'static [&'static str],
-    raw_opts: bool, // có các tuỳ chọn -vid / -aud / --2track / --sync (chỉ kiểu missing moov)
+    raw_opts: bool, // có các tuỳ chọn -vid / -aud / --2track (chỉ kiểu missing moov)
 }
 
 const TOOLS: [Tool; 6] = [
@@ -57,7 +57,6 @@ struct App {
     video: bool,
     audio: bool,
     two_track: bool,
-    sync: bool,
     // Analyze
     afile: Option<PathBuf>,
     list: bool,
@@ -270,8 +269,6 @@ impl App {
                     for (on, flag) in [(self.video, "-vid"), (self.audio, "-aud"), (self.two_track, "--2track")] {
                         if on { a.push(flag.into()); }
                     }
-                    // xuất luồng thô thì không có MP4 để đồng bộ
-                    if self.sync && !self.video && !self.audio { a.push("--sync".into()); }
                 }
                 (REPAIR, a, bad.parent().map(PathBuf::from))
             }
@@ -344,7 +341,7 @@ impl App {
                 });
             if before != self.tool {
                 (self.good, self.bad) = (None, None);
-                (self.video, self.audio, self.two_track, self.sync) = (false, false, false, false);
+                (self.video, self.audio, self.two_track) = (false, false, false);
                 self.reset_run();
             }
         });
@@ -360,8 +357,6 @@ impl App {
                 toggle(ui, &mut self.video, "Video only");
                 toggle(ui, &mut self.audio, "Audio only");
                 toggle(ui, &mut self.two_track, "2 audio tracks");
-                let raw = self.video || self.audio;
-                ui.add_enabled_ui(!raw, |ui| toggle(ui, &mut self.sync, "Sync A/V"));
             });
         }
     }

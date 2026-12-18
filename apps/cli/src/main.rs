@@ -22,7 +22,6 @@ Options (missing moov only):
   -vid        extract raw video  -> <bad>_vid.<ext>
   -aud        extract raw audio  -> <bad>_aud.<ext>
   --2track    split 2 audio tracks stored back to back
-  --sync      sync audio with video
 
 Examples:
   miss-moov good.mp4 bad.mp4
@@ -65,7 +64,7 @@ fn main() {
             if kind.replace(k).is_some() {
                 fail("use only one TYPE per run");
             }
-        } else if matches!(a.as_str(), "-vid" | "-aud" | "--2track" | "--sync") {
+        } else if matches!(a.as_str(), "-vid" | "-aud" | "--2track") {
             opts.push(a);
         } else if a.len() > 1 && a.starts_with('-') {
             fail(&format!("unknown option {a}"));

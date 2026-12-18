@@ -216,6 +216,23 @@ pub fn global_gain(d: &[u8], sf: usize) -> Option<u32> {
     r.get(8)
 }
 
+/// ms_mask_present của CPE dùng common_window (0 = L/R, 1 = theo băng, 2 = M/S toàn dải); None: SCE / không common_window.
+pub fn ms_mask(d: &[u8], sf: usize) -> Option<u32> {
+    if sf > 12 {
+        return None;
+    }
+    let mut r = Br { d, p: 0 };
+    if r.get(3)? != 1 {
+        return None;
+    }
+    r.skip(4)?;
+    if r.bit()? == 0 {
+        return None;
+    }
+    info(&mut r, sf)?;
+    r.get(2)
+}
+
 /// Độ dài (byte) của khung AAC bắt đầu tại d[0]; None nếu cú pháp sai hoặc d bị cụt.
 pub fn frame_len(d: &[u8], sf: usize) -> Option<usize> {
     if sf > 12 {
