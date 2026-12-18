@@ -53,7 +53,7 @@ miss-moov - repair broken video/audio files
 Usage: miss-moov [TYPE] <files...> [options]
 
   TYPE        files                               repairs
-  (none)      <good | .qdp | folder> <bad>        MP4/MOV/3GP, missing moov
+  (none)      <good | .qdp> <bad>                 MP4/MOV/3GP, missing moov
   --dat       <good.mp4> <bad.dat> [out]          DAT, rebuild moov
   --rsv       <good.mp4> <bad.rsv> [out]          RSV, rebuild moov
   --mxf       <good.mxf> <bad.mxf> [out]          MXF structure
@@ -119,7 +119,6 @@ QDFix/
 │   │       ├── lib.rs         # Entry point, options (-vid, -aud, --2track), runs the steps
 │   │       ├── log.rs         # miss-moov specific log lines (generic part: crates/qdlog)
 │   │       ├── util.rs        # Byte helpers, Src (file reading)
-│   │       ├── pick.rs        # Pick the best .qdp profile from a folder
 │   │       ├── extract.rs     # Raw stream output: .h264/.h265/.m4v, .aac/.mp3/.amr/.awb/.pcm
 │   │       ├── mp4/
 │   │       │   ├── mod.rs
