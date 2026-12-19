@@ -53,7 +53,7 @@ miss-moov - repair broken video/audio files
 Usage: miss-moov [TYPE] <files...> [options]
 
   TYPE        files                               repairs
-  (none)      <good | .qdp | folder> <bad>        MP4/MOV/3GP, missing moov
+  (none)      <good | .qdp> <bad>                 MP4/MOV/3GP, missing moov
   --dat       <good.mp4> <bad.dat> [out]          DAT, rebuild moov
   --rsv       <good.mp4> <bad.rsv> [out]          RSV, rebuild moov
   --mxf       <good.mxf> <bad.mxf> [out]          MXF structure
@@ -94,59 +94,42 @@ Examples:
 
 
 ## Project Structure
-```
+```text
 QDFix/
 │
-├── Cargo.toml, Cargo.lock, build.rs
-├── README.md, SHA256.md
-├── LICENSE-MIT.txt, LICENSE-APACHE.txt
-├── NOTICE.txt
+├── Cargo.toml, Cargo.lock, build.rs   # Workspace + shared build script (icon, exe metadata)
+├── README.md, SHA256.md               # Docs, release hashes
+├── LICENSE-MIT.txt, LICENSE-APACHE.txt, NOTICE.txt
 ├── .gitignore
 │
-├── crates/
-│   └── qdlog/              # Shared console log format (all tools)
-│   └── qdcore/
-├── assets/                 # Logo
-├── apps/
+├── assets/                 # Icons, README images
+│
+├── apps/                   # Executables
 │   ├── UI/                 # GUI >> QDFix.exe
-│   └── cli/                # One repair executable >> miss-moov.exe
-│       └── src/main.rs        # Reads --dat/--rsv/--mxf/--wav/--ransom, calls the matching library
+│   ├── cli/                # CLI >> miss-moov.exe (--dat/--rsv/--mxf/--wav/--ransom)
+│   └── analyze/            # MP4/MOV analyzer >> analyze.exe
 │
-├── tools/
+├── crates/                 # Shared libraries
+│   ├── qdcore/             # Byte/file I/O, MP4 box helpers
+│   └── qdlog/              # Console log format (read by the UI)
+│
+├── tools/                  # One library per format, called by apps/cli
 │   ├── moov/               # MP4 missing moov (default, no flag)
-│   │   ├── Cargo.toml
 │   │   └── src/
-│   │       ├── lib.rs         # Entry point, options (-vid, -aud, --2track), runs the steps
-│   │       ├── log.rs         # miss-moov specific log lines (generic part: crates/qdlog)
-│   │       ├── util.rs        # Byte helpers, Src (file reading)
-│   │       ├── pick.rs        # Pick the best .qdp profile from a folder
-│   │       ├── extract.rs     # Raw stream output: .h264/.h265/.m4v, .aac/.mp3/.amr/.awb/.pcm
-│   │       ├── mp4/
-│   │       │   ├── mod.rs
-│   │       │   ├── boxes.rs       # MP4 box parser
-│   │       │   ├── profile.rs     # .qdp profile loader
-│   │       │   └── reference.rs   # Reference file analysis
-│   │       ├── scan/
-│   │       │   ├── mod.rs         # Sample/chunk scanning
-│   │       │   ├── locate.rs      # Locate mdat
-│   │       │   ├── video.rs       # H.264 (AVC), H.265 (HEVC), MP4V (3GP)
-│   │       │   ├── audio.rs       # CBR/VBR, auxiliary tracks
-│   │       │   ├── aac_parse.rs   # AAC frame parser
-│   │       │   ├── aac_tab.rs     # AAC tables
-│   │       │   └── fps.rs         # Frame rate detection
-│   │       └── build/
-│   │           ├── mod.rs
-│   │           ├── moov.rs        # Build stbl/moov
-│   │           └── output.rs      # Layout selection and file writing
-│   │
-│   ├── analyze/            # Deep MP4/MOV analyzer (box tree, tracks, checks) >> analyze.exe
-│   ├── ransom/             # Ransomware Repair  >> --ransom
-│   ├── dat/                # DAT Repair         >> --dat
-│   ├── mxf/                # MXF Repair         >> --mxf
-│   ├── rsv/                # RSV Repair         >> --rsv
-│   └── wav/                # WAV Repair         >> --wav
+│   │       ├── lib.rs      # Entry point, options (-vid, -aud, --2track)
+│   │       ├── log.rs      # miss-moov log lines
+│   │       ├── util.rs     # Byte helpers, file reading
+│   │       ├── extract.rs  # Raw stream output (.h264/.h265/.aac/...)
+│   │       ├── mp4/        # Box parser, .qdp profile, reference file
+│   │       ├── scan/       # Locate mdat, scan video/audio samples, AAC, fps
+│   │       └── build/      # Build moov, choose layout, write file
+│   └── repair/             # One module per format
+│       └── src/
+│           ├── dat.rs      # --dat     DAT: rebuild moov
+│           ├── rsv.rs      # --rsv     RSV: rebuild moov
+│           ├── mxf.rs      # --mxf     MXF: rebuild structure
+│           ├── wav.rs      # --wav     WAV: rebuild structure
+│           └── ransom.rs   # --ransom  MP4 with damaged head, intact moov
 │
-└── analyze/
-    ├── analyze.py          # Deep MP4/MOV analyzer
-    └── codec/              # aac.py, h264.py, h265.py
+└── analyze-py/             # Python analyzer (also lists unindexed mdat regions)
 ```

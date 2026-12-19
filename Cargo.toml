@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/qdlog", "crates/qdcore", "apps/UI", "apps/cli", "tools/moov", "tools/analyze", "tools/ransom", "tools/dat", "tools/mxf", "tools/rsv", "tools/wav"]
+members = ["crates/qdlog", "crates/qdcore", "apps/UI", "apps/cli", "apps/analyze", "tools/moov", "tools/repair"]
 
 [workspace.package]
 version = "1.0.7"
@@ -12,3 +12,11 @@ lto = true
 strip = true
 codegen-units = 1
 panic = "abort"
+
+
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true

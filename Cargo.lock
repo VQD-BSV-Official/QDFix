@@ -1847,12 +1847,8 @@ dependencies = [
 name = "miss-moov"
 version = "1.0.7"
 dependencies = [
- "qd-dat",
  "qd-moov",
- "qd-mxf",
- "qd-ransom",
- "qd-rsv",
- "qd-wav",
+ "qd-repair",
  "winres",
 ]
 
@@ -2469,14 +2465,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
-name = "qd-dat"
-version = "1.0.7"
-dependencies = [
- "qdcore",
- "qdlog",
-]
-
-[[package]]
 name = "qd-moov"
 version = "1.0.7"
 dependencies = [
@@ -2485,34 +2473,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "qd-mxf"
-version = "1.0.7"
-dependencies = [
- "qdcore",
- "qdlog",
-]
-
-[[package]]
-name = "qd-ransom"
-version = "1.0.7"
-dependencies = [
- "qdcore",
- "qdlog",
-]
-
-[[package]]
-name = "qd-rsv"
+name = "qd-repair"
 version = "1.0.7"
 dependencies = [
  "memmap2",
- "qdcore",
- "qdlog",
-]
-
-[[package]]
-name = "qd-wav"
-version = "1.0.7"
-dependencies = [
  "qdcore",
  "qdlog",
 ]

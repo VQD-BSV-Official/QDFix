@@ -7,7 +7,7 @@ const HELP: &str = r"miss-moov - repair broken video/audio files
 Usage: miss-moov [TYPE] <files...> [options]
 
   TYPE        files                               repairs
-  (none)      <good | .qdp | folder> <bad>        MP4/MOV/3GP, missing moov
+  (none)      <good | .qdp> <bad>                 MP4/MOV/3GP, missing moov
   --dat       <good.mp4> <bad.dat> [out]          DAT, rebuild moov
   --rsv       <good.mp4> <bad.rsv> [out]          RSV, rebuild moov
   --mxf       <good.mxf> <bad.mxf> [out]          MXF structure
@@ -36,11 +36,11 @@ Examples:
 type Kind = (&'static str, fn(Vec<String>), usize, usize);
 
 const KINDS: [Kind; 5] = [
-    ("--dat", qd_dat::cli, 2, 3),
-    ("--rsv", qd_rsv::cli, 2, 3),
-    ("--mxf", qd_mxf::cli, 2, 3),
-    ("--wav", qd_wav::cli, 1, 3),
-    ("--ransom", qd_ransom::cli, 1, 2),
+    ("--dat", qd_repair::dat::cli, 2, 3),
+    ("--rsv", qd_repair::rsv::cli, 2, 3),
+    ("--mxf", qd_repair::mxf::cli, 2, 3),
+    ("--wav", qd_repair::wav::cli, 1, 3),
+    ("--ransom", qd_repair::ransom::cli, 1, 2),
 ];
 
 fn fail(msg: &str) -> ! {

@@ -7,11 +7,7 @@ description = "QDFix command line: one executable for every repair type"
 
 [dependencies]
 qd-moov = { path = "../../tools/moov" }
-qd-dat = { path = "../../tools/dat" }
-qd-rsv = { path = "../../tools/rsv" }
-qd-mxf = { path = "../../tools/mxf" }
-qd-wav = { path = "../../tools/wav" }
-qd-ransom = { path = "../../tools/ransom" }
+qd-repair = { path = "../../tools/repair" }
 
 [build-dependencies]
 winres = "0.1"

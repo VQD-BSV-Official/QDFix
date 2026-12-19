@@ -63,7 +63,6 @@ pub struct Scan {
     pub asz: Vec<u32>, // kích thước từng khung audio VBR
     pub gaps: u32,     // số lần bỏ qua vùng dữ liệu hỏng để quét tiếp
     pub skipped: u64,  // tổng byte đã bỏ qua trong các vùng đó
-    pub gap_at: Vec<usize>, // chỉ số chunk đầu tiên sau mỗi vùng bỏ qua
 }
 
 pub fn flush(
@@ -95,8 +94,6 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
     let mut audio_n = 0u64;
     let mut asz: Vec<u32> = Vec::new();
     let (mut gaps, mut skipped) = (0u32, 0u64);
-
-    let mut gap_at = Vec::new();
 
     loop {
         if max_items == 0 {
@@ -195,7 +192,6 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
             // Gặp vùng không đọc được giữa file: tìm điểm đồng bộ kế tiếp và quét tiếp thay vì dừng hẳn.
             if let Some(q) = Some(max_items == 0).filter(|&b| b).and_then(|_| resync(src, cfg, p, end)) {
                 gaps += 1;
-                gap_at.push(chunks.len());
                 skipped += q - p;
                 p = q;
                 mode = 0;
@@ -204,7 +200,7 @@ pub fn scan(src: &Src, cfg: &Cfg, start: u64, end: u64, max_items: usize) -> Sca
             break;
         }
     }
-    Scan { vs, chunks, items, last_good, audio_n, asz, gaps, skipped, gap_at }
+    Scan { vs, chunks, items, last_good, audio_n, asz, gaps, skipped }
 }
 
 /// Tối đa vùng được phép bỏ qua trong một lần đồng bộ lại.
