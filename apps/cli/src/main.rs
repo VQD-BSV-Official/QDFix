@@ -7,7 +7,7 @@ const HELP: &str = r"miss-moov - repair broken video/audio files
 Usage: miss-moov [TYPE] <files...> [options]
 
   TYPE        files                               repairs
-  (none)      <good | .qdp | folder> <bad>        MP4/MOV/3GP, missing moov
+  (none)      <good | .qdp> <bad>                 MP4/MOV/3GP, missing moov
   --dat       <good.mp4> <bad.dat> [out]          DAT, rebuild moov
   --rsv       <good.mp4> <bad.rsv> [out]          RSV, rebuild moov
   --mxf       <good.mxf> <bad.mxf> [out]          MXF structure
