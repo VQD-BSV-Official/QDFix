@@ -97,22 +97,32 @@ Examples:
 ```
 QDFix/
 │
-├── Cargo.toml, Cargo.lock, build.rs
-├── README.md, SHA256.md
+├── Cargo.toml, Cargo.lock, build.rs   # Workspace (shared version, release profile); one build script: icon + exe metadata
+├── README.md, SHA256.md               # Docs; SHA-256 of every release exe
 ├── LICENSE-MIT.txt, LICENSE-APACHE.txt
 ├── NOTICE.txt
 ├── .gitignore
 │
-├── crates/
-│   └── qdlog/              # Shared console log format (all tools)
-│   └── qdcore/
-├── assets/                 # Logo
-├── apps/
-│   ├── UI/                 # GUI >> QDFix.exe
-│   └── cli/                # One repair executable >> miss-moov.exe
-│       └── src/main.rs        # Reads --dat/--rsv/--mxf/--wav/--ransom, calls the matching library
+├── assets/                 # QDFix.ico (exe icon), QDFix.png (window icon), README images
 │
-├── tools/
+├── apps/                   # Every executable
+│   ├── UI/                 # GUI >> QDFix.exe (runs tool/miss-moov.exe and tool/analyze.exe, shows their log)
+│   │   └── src/main.rs
+│   ├── cli/                # One repair executable >> miss-moov.exe
+│   │   └── src/main.rs     # Reads --dat/--rsv/--mxf/--wav/--ransom, calls the matching module
+│   └── analyze/            # MP4/MOV analyzer >> analyze.exe (box tree, tracks, checks; -s samples, -x hex)
+│       └── src/main.rs
+│
+├── crates/                 # Libraries shared by every tool
+│   ├── qdcore/
+│   │   └── src/
+│   │       ├── lib.rs
+│   │       ├── io.rs       # Read/write numbers, read file at offset, default output name
+│   │       └── mp4.rs      # MP4 box header, box writer, mdat header, duration, sample tables
+│   └── qdlog/
+│       └── src/lib.rs      # Console log format: stdout only, plain English text (the UI reads one stream)
+│
+├── tools/                  # Libraries per file format (called by apps/cli)
 │   ├── moov/               # MP4 missing moov (default, no flag)
 │   │   ├── Cargo.toml
 │   │   └── src/
@@ -138,14 +148,17 @@ QDFix/
 │   │           ├── moov.rs        # Build stbl/moov
 │   │           └── output.rs      # Layout selection and file writing
 │   │
-│   ├── analyze/            # Deep MP4/MOV analyzer (box tree, tracks, checks) >> analyze.exe
-│   ├── ransom/             # Ransomware Repair  >> --ransom
-│   ├── dat/                # DAT Repair         >> --dat
-│   ├── mxf/                # MXF Repair         >> --mxf
-│   ├── rsv/                # RSV Repair         >> --rsv
-│   └── wav/                # WAV Repair         >> --wav
+│   └── repair/             # Every other format, one module each
+│       ├── Cargo.toml
+│       └── src/
+│           ├── lib.rs      # `pub mod` list only
+│           ├── dat.rs      # --dat     DAT: rebuild moov from a good MP4
+│           ├── rsv.rs      # --rsv     RSV: rebuild moov from a good MP4
+│           ├── mxf.rs      # --mxf     MXF: rebuild KLV structure, partitions, index (not picture/sound data)
+│           ├── wav.rs      # --wav     WAV: rebuild structure (good file optional)
+│           └── ransom.rs   # --ransom  MP4 with damaged head but intact moov (no good file needed)
 │
-└── analyze/
-    ├── analyze.py          # Deep MP4/MOV analyzer
-    └── codec/              # aac.py, h264.py, h265.py
+└── analyze-py/             # Python version of the analyzer (also lists unindexed mdat regions)
+    ├── analyze.py
+    └── codec/              # aac.py, h264.py, h265.py (NAL / syntax-element names)
 ```

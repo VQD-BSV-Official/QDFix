@@ -1,8 +1,8 @@
 [package]
-name = "qd-rsv"
+name = "qd-repair"
 version.workspace = true
 edition = "2021"
-
+description = "Repair per format: DAT, RSV, MXF, WAV and ransomware-damaged MP4 (one module each)"
 
 [dependencies]
 memmap2 = "0.9"

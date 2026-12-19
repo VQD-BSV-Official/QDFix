@@ -1,9 +1,0 @@
-[package]
-name = "qd-ransom"
-version.workspace = true
-edition = "2021"
-description = "Rebuild MP4 files whose head (ftyp/mdat header) is missing or overwritten but whose moov atom survived"
-
-[dependencies]
-qdlog = { path = "../../crates/qdlog" }
-qdcore = { path = "../../crates/qdcore" }
