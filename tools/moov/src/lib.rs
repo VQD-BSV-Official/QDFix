@@ -22,7 +22,7 @@ use std::path::Path;
 
 use build::moov::{durs_rle, NewTrack};
 use build::output;
-use mp4::profile;
+use mp4::{generic, profile};
 use mp4::reference::{analyze_ref, RefTrack};
 use qdcore::io::{check_output, default_out};
 use util::{Res, Src};
@@ -56,7 +56,15 @@ fn run(good: &str, bad: &str, o: &Opts) -> Res<()> {
     let bsrc = Src::open(bad)?;
     log::head(good, bad, bsrc.len);
 
-    let rsrc = Src::open(good)?;
+    let mut rsrc = Src::open(good)?;
+    if generic::is_template(&rsrc) {
+        // file generic: dựng file mẫu mới từ header trong file hỏng
+        if let Some(p) = generic::make(&rsrc, &bsrc, good, bad)? {
+            rsrc = Src::open(&p)?;
+        } else {
+            log::note("no VPS/SPS/PPS in the broken file: using the generic headers as they are");
+        }
+    }
 
     let is_qdp = profile::is_profile(&rsrc);
     log::step(1, if is_qdp { "LOAD PROFILE" } else { "ANALYZE REFERENCE" });
