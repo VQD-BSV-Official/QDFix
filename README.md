@@ -37,11 +37,11 @@
 ---
 
 <p align="center">
-  <img src="./assets/QDFix2-No.png" width="79">
+  <img src="./assets/source/qdfix-mark.png" width="79">
 </p>
 
 <p align="center">
-  <img src="./assets/mockup.png" width="500">
+  <img src="./docs/images/mockup.png" width="500">
 </p>
 
 ## Usage
