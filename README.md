@@ -1,52 +1,29 @@
-## ***Developed by Vũ Quang Đại / <QDai.Dev08@gmail.com>***
-> [!IMPORTANT]
-> This software was built by me, at no cost and without outside support. Please respect the effort behind it.
-> **Do not copy the code and pass it off as your own**, e.g. by replacing **Author & Developed by: Vu Quang Dai** with your name. It is open source and you may modify it, but credit is required.
-> - ✍️ ~99% hand-written; the remaining ~1% used AI only to simplify the code
-> -  ⏱️ Many mistakes and countless hours went into getting it right
-> - 🎯 Planned to continue up to **v2.0.0**, then stop (limited funding, research is time-consuming)
-
----
-> [!NOTE]
-**```Your device isn't listed, or your file can't be recovered? Help improve the tool:```**
-> - Open an **Issue** / **Pull Request** with the device model, codec, and the command you ran.
-> - Or **send the files by email** to **QDai.Dev08@gmail.com** with:
-> - `good.mp4`: an intact file from the same device and settings
-> - `bad.mp4`: the broken file (if it is large, the first part including the `mdat` start is enough)
-> - Device model, firmware, and the error output of `miss-moov`
-
-
-
----
-***If this project helps you, consider donating:***
-
-<p align="center">
-  <img src="https://vietqr.app/img?acc=0855169179&bank=MBBank&des=UngHoCode&holder=VU+QUANG+DAI&showinfo=true" alt="Viet QR" width="200">
-  <img src="https://github.com/user-attachments/assets/4dbc8764-1209-4233-87db-5cf78c9e8cf7" alt="PayPal Image" width="270"/> <br><br>
-
-  <a href="https://www.paypal.com/paypalme/QDaiDev08">
-    <img src="https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="PayPal">
-  </a>
-</p>
-
-
-[![Python](https://img.shields.io/badge/Python-3.x-blue?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Rust](https://img.shields.io/badge/Rust-1.100-orange?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-
-
----
-
 <p align="center">
   <img src="./assets/source/qdfix-mark.png" width="79">
 </p>
-
+<h1 align="center">QDFix - Fix Media</h1>
 <p align="center">
-  <img src="./docs/images/mockup.png" width="500">
+  <em>Repair broken video and audio files: MP4/MOV with a missing moov, DAT, RSV, MXF, WAV and ransomware-damaged MP4.</em>
 </p>
 
+<p align="center">
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.100-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.100"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.x-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.x"></a>
+  <a href="https://github.com/emilk/egui"><img src="https://img.shields.io/badge/egui-GUI-blue?style=for-the-badge&logo=egui&logoColor=white" alt="egui"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green?style=for-the-badge" alt="License: MIT OR Apache-2.0"></a>
+</p>
+
+<p align="center">
+  <img src="./docs/images/mockup.png" alt="mockup" width="500">
+</p>
+
+---
 ## Usage
 [![Fix your Corrupt MP4 Video file For Free 100% Working | with QDFix](https://ytcards.demolab.com/?id=42VjsjMsdWI&title=Fix+your+Corrupt+MP4+Video+file+For+Free+100%25+Working+%7C+with+QDFix&lang=en&background_color=%230d1117&title_color=%23ffffff&stats_color=%23dedede&max_title_lines=1&width=250&border_radius=5 "Fix your Corrupt MP4 Video file For Free 100% Working | with QDFix")](https://youtu.be/42VjsjMsdWI)
 
+
+<details>
+<summary>🧮 CMD</summary>
 
 ```text
 miss-moov - repair broken video/audio files
@@ -79,21 +56,23 @@ Examples:
   miss-moov --ransom bad.mp4.jjww
 ```
 
-
-## Supported Devices
-
-> [!NOTE]
-> The tool is **still incomplete**. Support depends on the sample/chunk layout of each device, so contributions are welcome.
+</details>
 
 
-| Device / Brand | Video | Audio | Status |
-|---|---|---|---|
-| _Sony, Canon, Nikon, DJI...etc_ | H.264, H.265 | PCM, AAC | ✅ Tested |
-| _Nvidia Shadowplay_ | H.264 | 2 audio tracks (`--2track`) | ✅ Tested |
+## 🚀 Build
+With a recent [Rust toolchain](https://rustup.rs/) installed, run this in the project folder:
 
+```bash
+cargo run --release
+```
 
 
 ## Project Structure
+Click a section to expand it.
+
+<details>
+<summary>📁 File tree</summary>
+
 ```text
 QDFix/
 │
@@ -133,3 +112,21 @@ QDFix/
 │
 └── analyze-py/             # Python analyzer (also lists unindexed mdat regions)
 ```
+
+</details>
+
+
+## 🤝 Contributing & Support
+> [!IMPORTANT]
+**```Your device isn't listed, or your file can't be recovered? Help improve the tool:```**
+> - Open an **Issue** / **Pull Request** with the device model, codec, and the command you ran.
+> - Or **send the files by email** to **QDai.Dev08@gmail.com** with:
+> - `good.mp4`: an intact file from the same device and settings
+> - `bad.mp4`: the broken file (if it is large, the first part including the `mdat` start is enough)
+> - Device model, firmware, and the error output of `miss-moov`
+>
+> ***If this project helps you, consider donating***
+>
+> <a href="https://www.paypal.com/paypalme/QDaiDev08">
+>   <img src="https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate with PayPal">
+> </a>
