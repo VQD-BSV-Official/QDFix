@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/qdlog", "crates/qdcore", "apps/UI", "apps/cli", "apps/analyze", "tools/moov", "tools/repair"]
 
 [workspace.package]
-version = "1.0.7"
+version = "1.0.9"
 
 
 [profile.release]

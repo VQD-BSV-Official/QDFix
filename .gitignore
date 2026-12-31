@@ -4,5 +4,6 @@ ffmpeg
 private
 
 *.exe
+*.lock
 *.dll
 *.mp4
